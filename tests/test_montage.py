@@ -1,4 +1,4 @@
-"""Montages retain source brightness, geometry and session/run placement."""
+"""Montages match GIF contrast and retain geometry and session/run placement."""
 import importlib
 import json
 
@@ -30,12 +30,14 @@ def montage_inputs(tmp_path):
     refs = []
     for ses, run, value in [("10", "10", 200.), ("2", "2", 50.), ("2", "10", 100.)]:
         path = tmp_path / f"ses-{ses}_run-{run}.nii.gz"
-        nib.Nifti1Image(pial.astype(np.float32) * value, affine).to_filename(path)
+        gradient = 1 + np.indices(shape).sum(axis=0) / 100
+        data = (pial * gradient * value).astype(np.float32)
+        nib.Nifti1Image(data, affine).to_filename(path)
         refs.append(BoldRef(path, {"ses": ses, "run": run, "task": "rest"}))
     return refs, masks
 
 
-def test_shared_window_retains_absolute_brightness_and_tight_geometry(
+def test_per_frame_window_matches_gif_and_retains_tight_geometry(
     montage_module, montage_inputs, tmp_path
 ):
     refs, masks = montage_inputs
@@ -49,7 +51,12 @@ def test_shared_window_retains_absolute_brightness_and_tight_geometry(
             pixels = np.asarray(image.convert("RGB"))
         assert info["sessions"] == ["2", "10"]
         assert info["runs"] == ["2", "10"]
-        assert info["intensity_limits"] == [0., 200.]
+        assert info["intensity_scaling"] == "per-frame brain percentiles (2, 98)"
+        for ref in refs:
+            data = nib.load(ref.path).get_fdata()
+            expected = np.percentile(data[np.asarray(masks.pial.dataobj) > 0], [2, 98])
+            key = f"{ref.entities['ses']}/{ref.entities['run']}"
+            assert info["intensity_limits"][key] == pytest.approx(expected)
         medians, red_boxes = [], []
         for ses, run in [("2", "2"), ("2", "10"), ("10", "10")]:
             x0, y0, x1, y1 = info["cells"][f"{ses}/{run}"]
@@ -61,7 +68,7 @@ def test_shared_window_retains_absolute_brightness_and_tight_geometry(
             red_boxes.append((xs.min(), ys.min(), xs.max(), ys.max()))
             assert (xs.max() - xs.min()) / tile.shape[1] > .65
             assert (ys.max() - ys.min()) / tile.shape[0] > .65
-        assert medians == pytest.approx([64, 128, 255], abs=2)
+        assert medians == pytest.approx([medians[0]] * 3, abs=1)
         assert red_boxes[0] == red_boxes[1] == red_boxes[2]
         assert info["missing"] == ["10/2"]
         x0, y0, x1, y1 = info["cells"]["2/2"]
@@ -94,3 +101,25 @@ def test_nonfinite_and_constant_zero_images_are_handled(montage_module, montage_
     for path in paths:
         with Image.open(path) as result:
             assert result.width > 0 and result.height > 0
+
+
+@pytest.mark.parametrize("upsample", [True, False])
+def test_windows_match_gif_on_native_freesurfer_grid(
+    montage_module, derivatives, surface_masks, tmp_path, upsample
+):
+    """Computing windows on cropped slices or a different grid changes contrast."""
+    from fmriprepviz.discovery import find_boldrefs
+    from fmriprepviz.render import _prepare, _window
+
+    refs = find_boldrefs(derivatives, "01", task=["rest"], run=["1"])
+    paths = montage_module.write_montages(
+        refs, surface_masks, tmp_path / "qc.gif", upsample=upsample
+    )
+    for path in paths:
+        with Image.open(path) as image:
+            info = json.loads(image.info["montage"])
+        for ref in refs:
+            display = _prepare(nib.load(ref.path), surface_masks.pial, upsample)
+            expected = _window(display, surface_masks.pial)
+            key = f"{ref.entities['ses']}/{ref.entities['run']}"
+            assert info["intensity_limits"][key] == pytest.approx(expected)
