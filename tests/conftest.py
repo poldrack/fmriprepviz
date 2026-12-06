@@ -137,3 +137,25 @@ def surface_masks(derivatives):
     from fmriprepviz.ribbon import load_surface_masks, resolve_fs_dir
 
     return load_surface_masks(resolve_fs_dir(derivatives, "01"))
+
+
+from fmriprepviz.discovery import BoldRef
+from fmriprepviz.ribbon import SurfaceMasks
+
+@pytest.fixture
+def comparison_inputs(tmp_path):
+    shape = (4, 4, 4)
+    mask = nib.Nifti1Image(np.ones(shape, dtype=np.uint8), np.eye(4))
+    masks = SurfaceMasks(mask, mask)
+
+    def build(vectors):
+        refs = []
+        for index, values in enumerate(vectors):
+            path = tmp_path / f"sub-01_ses-01_run-{index + 1}_boldref.nii.gz"
+            data = np.asarray(values, dtype=np.float32).reshape(shape)
+            nib.Nifti1Image(data, np.eye(4)).to_filename(path)
+            refs.append(BoldRef(path, {"sub": "01", "ses": "01", "run": str(index + 1)}))
+        return refs, masks
+
+    return build
+

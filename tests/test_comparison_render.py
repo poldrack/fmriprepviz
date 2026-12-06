@@ -1,0 +1,74 @@
+import importlib
+import io
+
+import nibabel as nib
+import numpy as np
+import pytest
+from PIL import Image
+
+from fmriprepviz.comparison import compare_images
+
+
+@pytest.fixture
+def renderer():
+    assert importlib.util.find_spec("fmriprepviz.comparison_render"), "pair renderer missing"
+    return importlib.import_module("fmriprepviz.comparison_render")
+
+
+def test_difference_uses_same_standardization_as_ranking(renderer, comparison_inputs):
+    a = np.arange(64, dtype=float)
+    b = a.copy()
+    b[20:30] = 0
+    refs, masks = comparison_inputs([a, b])
+    result = compare_images(refs, masks)
+    prepared = renderer.prepare_pair(refs, masks, result, result.pairs[0])
+    expected_a = (a - a.mean()) / a.std()
+    expected_b = (b - b.mean()) / b.std()
+    np.testing.assert_allclose(prepared.a.get_fdata().ravel(), expected_a, atol=1e-7)
+    np.testing.assert_allclose(prepared.b.get_fdata().ravel(), expected_b, atol=1e-7)
+    difference = prepared.difference.get_fdata().ravel()
+    np.testing.assert_allclose(difference, expected_b - expected_a, atol=1e-7)
+    assert np.mean(difference ** 2) == pytest.approx(2 * result.pairs[0].distance)
+
+
+def test_informative_cuts_maximize_masked_energy_in_world_coordinates(renderer):
+    data = np.zeros((5, 6, 7))
+    data[2, 3, 4] = 5
+    data[0, 0, 0] = 1000  # outside the brain: must not select these cuts
+    mask = np.ones(data.shape, dtype=np.uint8)
+    mask[0, 0, 0] = 0
+    affine = np.diag([-2., 3., 4., 1.])
+    affine[:3, 3] = [10, -10, -20]
+    cuts = renderer.select_difference_cuts(
+        nib.Nifti1Image(data, affine), nib.Nifti1Image(mask, affine)
+    )
+    assert cuts == {"x": [6.], "y": [-1.], "z": [-4.]}
+
+
+def test_pair_panels_and_blink_have_shared_geometry_and_finite_zero_window(
+    renderer, comparison_inputs
+):
+    refs, masks = comparison_inputs([np.arange(64), np.arange(64)])
+    result = compare_images(refs, masks)
+    views, limit = renderer.render_comparisons(refs, masks, result, count=5)
+    assert len(views) == 1
+    assert np.isfinite(limit) and limit > 0
+    view = views[0]
+    assert view["grayscale_limits"] == [-2., 2.]
+    assert view["difference_limits"] == [-limit, limit]
+    sizes = []
+    for key in ["overview", "a", "b"]:
+        with Image.open(io.BytesIO(view[key])) as image:
+            assert image.width >= 600
+            sizes.append(image.size)
+    assert sizes[1] == sizes[2]
+    assert set(view["cuts"]) == {"x", "y", "z"}
+
+
+def test_shared_difference_scale_across_pairs(renderer, comparison_inputs):
+    a = np.arange(64, dtype=float)
+    refs, masks = comparison_inputs([a, -a, np.roll(a, 3)])
+    result = compare_images(refs, masks)
+    views, limit = renderer.render_comparisons(refs, masks, result, count=2)
+    assert len(views) == 2
+    assert all(v["difference_limits"] == [-limit, limit] for v in views)
