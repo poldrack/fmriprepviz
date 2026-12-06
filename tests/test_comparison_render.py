@@ -139,3 +139,22 @@ def test_rendered_difference_window_can_match_full_volume_viewer(renderer, compa
     views, limit = renderer.render_comparisons(refs,masks,result,1,difference_limit=3.25)
     assert limit == 3.25
     assert views[0]["difference_limits"] == [-3.25,3.25]
+
+
+def test_oblique_static_difference_matches_displayed_b_minus_a(renderer, comparison_inputs):
+    from fmriprepviz.ribbon import SurfaceMasks
+    refs, _ = comparison_inputs([np.arange(64), np.arange(64)])
+    affine = np.eye(4); affine[0, 1] = .4
+    white = np.zeros((4,4,4), dtype=np.uint8); white[:2] = 1
+    pial = np.ones((4,4,4), dtype=np.uint8)
+    masks = SurfaceMasks(nib.Nifti1Image(white, affine), nib.Nifti1Image(pial, affine))
+    for i, ref in enumerate(refs):
+        data = np.arange(64, dtype=float).reshape(4,4,4)
+        if i: data[:2] += 100
+        nib.Nifti1Image(data, affine).to_filename(ref.path)
+    result = compare_images(refs, masks)
+    prepared = renderer.prepare_pair(refs, masks, result, result.pairs[0])
+    for section in renderer._slice_arrays(prepared, masks):
+        inside = section["comparison"]
+        np.testing.assert_allclose(section["difference"][inside],
+                                   (section["b"]-section["a"])[inside], atol=1e-6)
