@@ -374,3 +374,35 @@ def test_montages_reject_ambiguous_runs(derivatives, tmp_path, capsys):
     ])
     assert result == 1
     assert "ambiguous" in capsys.readouterr().err.lower()
+
+
+def test_comparison_outputs_are_opt_in_and_independent_of_movie_html(derivatives, tmp_path):
+    import csv
+    output = tmp_path / "pairs" / "qc.gif"
+    result = main([
+        str(derivatives), "--subject", "01", "--task", "rest", "--run", "1",
+        "--compare-pairs", "1", "--no-html", "-o", str(output),
+    ])
+    assert result == 0
+    assert output.exists()
+    assert not output.with_suffix(".html").exists()
+    assert output.with_name("qc_comparisons.html").exists()
+    with output.with_name("qc_pairs.tsv").open() as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    assert len(rows) == 1
+    assert build_parser().parse_args(["/derivs", "--subject", "01"]).compare_pairs is None
+
+
+@pytest.mark.parametrize("count,filters,message", [
+    ("0", [], "positive"), ("-1", [], "positive"),
+    ("5", ["--ses", "02", "--task", "nback"], "two"),
+])
+def test_comparison_validation_precedes_output(derivatives, tmp_path, capsys, count, filters, message):
+    output = tmp_path / "new" / "qc.gif"
+    result = main([
+        str(derivatives), "--subject", "01", "--compare-pairs", count,
+        "-o", str(output), *filters,
+    ])
+    assert result == 1
+    assert message in capsys.readouterr().err
+    assert not output.parent.exists()

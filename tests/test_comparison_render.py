@@ -72,3 +72,13 @@ def test_shared_difference_scale_across_pairs(renderer, comparison_inputs):
     views, limit = renderer.render_comparisons(refs, masks, result, count=2)
     assert len(views) == 2
     assert all(v["difference_limits"] == [-limit, limit] for v in views)
+
+
+def test_identical_images_select_brain_slices_instead_of_empty_edge(renderer):
+    data = np.zeros((9, 9, 9))
+    mask = np.zeros((9, 9, 9), dtype=np.uint8)
+    mask[2:7, 2:7, 2:7] = 1
+    cuts = renderer.select_difference_cuts(
+        nib.Nifti1Image(data, np.eye(4)), nib.Nifti1Image(mask, np.eye(4))
+    )
+    assert cuts == {"x": [4.], "y": [4.], "z": [4.]}
