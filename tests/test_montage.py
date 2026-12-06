@@ -33,7 +33,7 @@ def montage_inputs(tmp_path):
         gradient = 1 + np.indices(shape).sum(axis=0) / 100
         data = (pial * gradient * value).astype(np.float32)
         nib.Nifti1Image(data, affine).to_filename(path)
-        refs.append(BoldRef(path, {"ses": ses, "run": run, "task": "rest"}))
+        refs.append(BoldRef(path, {"sub": "01", "ses": ses, "run": run, "task": "rest"}))
     return refs, masks
 
 
@@ -43,7 +43,7 @@ def test_per_frame_window_matches_gif_and_retains_tight_geometry(
     refs, masks = montage_inputs
     paths = montage_module.write_montages(refs, masks, tmp_path / "qc.gif", upsample=False)
     assert {p.name for p in paths} == {
-        "qc_sagittal.png", "qc_coronal.png", "qc_axial.png"
+        "sub-01_task-rest_space-T1w_desc-sagittal_montage.png", "sub-01_task-rest_space-T1w_desc-coronal_montage.png", "sub-01_task-rest_space-T1w_desc-axial_montage.png"
     }
     for path in paths:
         with Image.open(path) as image:
@@ -74,7 +74,7 @@ def test_per_frame_window_matches_gif_and_retains_tight_geometry(
         assert red_boxes[0] == red_boxes[1] == red_boxes[2]
         assert info["missing"] == ["10/2"]
         x0, y0, x1, y1 = info["cells"]["2/2"]
-        ratios = {"qc_sagittal.png": 2/3, "qc_coronal.png": 1/3, "qc_axial.png": 1/2}
+        ratios = {"sub-01_task-rest_space-T1w_desc-sagittal_montage.png": 2/3, "sub-01_task-rest_space-T1w_desc-coronal_montage.png": 1/3, "sub-01_task-rest_space-T1w_desc-axial_montage.png": 1/2}
         assert (x1-x0)/(y1-y0) == pytest.approx(ratios[path.name], abs=.03)
 
 

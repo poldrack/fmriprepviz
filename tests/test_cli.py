@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import shutil
 
 import nibabel as nib
@@ -13,7 +14,9 @@ from fmriprepviz.render import NO_OVERLAP_MESSAGE
 def test_parser_defaults():
     args = build_parser().parse_args(["/derivs", "--subject", "01"])
     assert args.subject == "01"
-    assert args.output.name == "qc.gif"
+    assert args.output is None
+    assert args.output_dir is None
+    assert args.movie_format is None
     assert args.fps == 2
     assert args.n_cuts == 1
     assert args.display_mode == "xyz"
@@ -35,7 +38,7 @@ def test_end_to_end_writes_a_gif_and_a_viewer(derivatives, tmp_path):
     )
     assert exit_code == 0
     assert output.is_file()
-    assert output.with_suffix(".html").is_file()
+    assert output.with_name("sub-01_space-T1w_desc-registration_report.html").is_file()
 
 
 def test_gif_has_one_frame_per_boldref(derivatives, tmp_path):
@@ -65,7 +68,7 @@ def test_no_html_skips_the_viewer(derivatives, tmp_path):
             "--n-cuts", "3", "--no-html",
         ]
     )
-    assert not output.with_suffix(".html").exists()
+    assert not output.with_name("sub-01_space-T1w_desc-registration_report.html").exists()
 
 
 def test_single_frame_warns_but_still_writes(derivatives, tmp_path, capsys):
@@ -256,7 +259,7 @@ def test_html_title_names_the_subject(derivatives, tmp_path):
     main(
         [str(derivatives), "--subject", "01", "-o", str(output), "--n-cuts", "3"]
     )
-    html_text = output.with_suffix(".html").read_text()
+    html_text = output.with_name("sub-01_space-T1w_desc-registration_report.html").read_text()
     assert "<title>fmriprepviz sub-01</title>" in html_text
 
 
@@ -363,7 +366,7 @@ def test_montages_option_writes_three_pngs_from_originals(derivatives, tmp_path)
     assert result == 0
     assert output.is_file()
     for orientation in ("sagittal", "coronal", "axial"):
-        with Image.open(output.with_name(f"qc_{orientation}.png")) as image:
+        with Image.open(output.with_name(f"sub-01_task-rest_space-T1w_desc-{orientation}_montage.png")) as image:
             assert image.format == "PNG"
 
 
@@ -386,9 +389,9 @@ def test_comparison_outputs_are_opt_in_and_independent_of_movie_html(derivatives
     ])
     assert result == 0
     assert output.exists()
-    assert not output.with_suffix(".html").exists()
-    assert output.with_name("qc_comparisons.html").exists()
-    with output.with_name("qc_pairs.tsv").open() as stream:
+    assert not output.with_name("sub-01_space-T1w_desc-registration_report.html").exists()
+    assert output.with_name(f"sub-01_task-rest_run-1_space-T1w_desc-{mask_mode}Comparison_report.html").exists()
+    with output.with_name(f"sub-01_task-rest_run-1_space-T1w_desc-{mask_mode}Pairwise_scores.tsv").open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert len(rows) == 1
     assert rows[0]["comparison_mask"] == mask_mode
@@ -409,3 +412,33 @@ def test_comparison_validation_precedes_output(derivatives, tmp_path, capsys, co
     assert result == 1
     assert message in capsys.readouterr().err
     assert not output.parent.exists()
+
+
+def test_automatic_outputs_include_complete_run_record(derivatives, tmp_path):
+    import json
+    argv = [str(derivatives), "--subject", "01", "--task", "rest", "--run", "1",
+            "--output-dir", str(tmp_path), "--compare-pairs", "1", "--montages"]
+    assert main(argv) == 0
+    prefix = "sub-01_task-rest_run-1_space-T1w"
+    assert (tmp_path / f"{prefix}_desc-registration_movie.gif").exists()
+    record = json.loads((tmp_path / f"{prefix}_desc-cortexQC_metrics.json").read_text())
+    assert record["Invocation"] == argv
+    assert record["Parameters"]["requested"]["fps"] == 2
+    assert record["Parameters"]["effective"]["interpolation"] == "linear"
+    assert len(record["Inputs"]) == 2
+    assert len(record["Ribbon"]["sha256"]) == 64
+    assert len(record["Analysis"]["frames"]) == 2
+    assert len(record["Analysis"]["frames"][0]["intensity_limits"]) == 2
+    assert len(record["Analysis"]["montages"]) == 3
+    assert len(record["Analysis"]["comparison"]["image_rankings"]) == 2
+    assert len(record["Analysis"]["comparison"]["pair_rankings"]) == 1
+    assert all(Path(p).exists() for p in record["Outputs"].values())
+
+
+def test_json_written_without_comparison(derivatives, tmp_path):
+    import json
+    assert main([str(derivatives), "--subject", "01", "--output-dir", str(tmp_path),
+                 "--no-html"]) == 0
+    record = json.loads((tmp_path / "sub-01_space-T1w_desc-registrationQC_metrics.json").read_text())
+    assert record["Analysis"]["comparison"] is None
+    assert record["Parameters"]["requested"]["compare_pairs"] is None
