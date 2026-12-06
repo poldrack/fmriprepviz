@@ -1,0 +1,96 @@
+"""Montages retain source brightness, geometry and session/run placement."""
+import importlib
+import json
+
+import nibabel as nib
+import numpy as np
+import pytest
+from PIL import Image
+
+from fmriprepviz.discovery import BoldRef
+from fmriprepviz.ribbon import SurfaceMasks
+
+
+@pytest.fixture
+def montage_module():
+    from importlib.util import find_spec
+    assert find_spec("fmriprepviz.montage") is not None, "montage feature is missing"
+    return importlib.import_module("fmriprepviz.montage")
+
+
+@pytest.fixture
+def montage_inputs(tmp_path):
+    shape = (24, 28, 32)
+    affine = np.diag([1., 2., 3., 1.])
+    pial = np.zeros(shape, dtype=np.uint8)
+    pial[6:18, 8:20, 10:22] = 1
+    white = np.zeros_like(pial)
+    white[9:15, 11:17, 13:19] = 1
+    masks = SurfaceMasks(nib.Nifti1Image(white, affine), nib.Nifti1Image(pial, affine))
+    refs = []
+    for ses, run, value in [("10", "10", 200.), ("2", "2", 50.), ("2", "10", 100.)]:
+        path = tmp_path / f"ses-{ses}_run-{run}.nii.gz"
+        nib.Nifti1Image(pial.astype(np.float32) * value, affine).to_filename(path)
+        refs.append(BoldRef(path, {"ses": ses, "run": run, "task": "rest"}))
+    return refs, masks
+
+
+def test_shared_window_retains_absolute_brightness_and_tight_geometry(
+    montage_module, montage_inputs, tmp_path
+):
+    refs, masks = montage_inputs
+    paths = montage_module.write_montages(refs, masks, tmp_path / "qc.gif", upsample=False)
+    assert {p.name for p in paths} == {
+        "qc_sagittal.png", "qc_coronal.png", "qc_axial.png"
+    }
+    for path in paths:
+        with Image.open(path) as image:
+            info = json.loads(image.info["montage"])
+            pixels = np.asarray(image.convert("RGB"))
+        assert info["sessions"] == ["2", "10"]
+        assert info["runs"] == ["2", "10"]
+        assert info["intensity_limits"] == [0., 200.]
+        medians, red_boxes = [], []
+        for ses, run in [("2", "2"), ("2", "10"), ("10", "10")]:
+            x0, y0, x1, y1 = info["cells"][f"{ses}/{run}"]
+            tile = pixels[y0:y1, x0:x1]
+            gray = (tile[..., 0] == tile[..., 1]) & (tile[..., 1] == tile[..., 2])
+            medians.append(np.median(tile[..., 0][gray & (tile[..., 0] > 0)]))
+            red = (tile[..., 0] > 100) & (tile[..., 1] < 50)
+            ys, xs = np.where(red)
+            red_boxes.append((xs.min(), ys.min(), xs.max(), ys.max()))
+            assert (xs.max() - xs.min()) / tile.shape[1] > .65
+            assert (ys.max() - ys.min()) / tile.shape[0] > .65
+        assert medians == pytest.approx([64, 128, 255], abs=2)
+        assert red_boxes[0] == red_boxes[1] == red_boxes[2]
+        assert info["missing"] == ["10/2"]
+        x0, y0, x1, y1 = info["cells"]["2/2"]
+        ratios = {"qc_sagittal.png": 2/3, "qc_coronal.png": 1/3, "qc_axial.png": 1/2}
+        assert (x1-x0)/(y1-y0) == pytest.approx(ratios[path.name], abs=.03)
+
+
+def test_ambiguous_cells_are_rejected_before_writing(montage_module, montage_inputs, tmp_path):
+    refs, masks = montage_inputs
+    duplicate = BoldRef(refs[0].path, dict(refs[0].entities, task="other"))
+    with pytest.raises(ValueError, match="[Aa]mbiguous"):
+        montage_module.write_montages(refs + [duplicate], masks, tmp_path / "qc.gif")
+    assert not list(tmp_path.glob("*.png"))
+
+
+def test_empty_inputs_are_rejected(montage_module, montage_inputs, tmp_path):
+    _, masks = montage_inputs
+    with pytest.raises(ValueError, match="[Nn]o"):
+        montage_module.write_montages([], masks, tmp_path / "qc.gif")
+
+
+def test_nonfinite_and_constant_zero_images_are_handled(montage_module, montage_inputs, tmp_path):
+    refs, masks = montage_inputs
+    image = nib.load(refs[0].path)
+    data = np.zeros(image.shape, dtype=np.float32)
+    data[0, 0, 0] = np.nan
+    nib.Nifti1Image(data, image.affine).to_filename(refs[0].path)
+    paths = montage_module.write_montages(refs[:1], masks, tmp_path / "zero.gif")
+    assert len(paths) == 3
+    for path in paths:
+        with Image.open(path) as result:
+            assert result.width > 0 and result.height > 0

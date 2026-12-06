@@ -352,3 +352,25 @@ def test_ffmpeg_encode_failure_exits_non_zero_with_a_message(
     )
     assert exit_code == 1
     assert "ffmpeg" in capsys.readouterr().err.lower()
+
+
+def test_montages_option_writes_three_pngs_from_originals(derivatives, tmp_path):
+    output = tmp_path / "montages" / "qc.gif"
+    result = main([
+        str(derivatives), "--subject", "01", "--task", "rest",
+        "--montages", "--no-html", "-o", str(output),
+    ])
+    assert result == 0
+    assert output.is_file()
+    for orientation in ("sagittal", "coronal", "axial"):
+        with Image.open(output.with_name(f"qc_{orientation}.png")) as image:
+            assert image.format == "PNG"
+
+
+def test_montages_reject_ambiguous_runs(derivatives, tmp_path, capsys):
+    result = main([
+        str(derivatives), "--subject", "01", "--montages",
+        "-o", str(tmp_path / "qc.gif"),
+    ])
+    assert result == 1
+    assert "ambiguous" in capsys.readouterr().err.lower()
