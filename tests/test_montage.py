@@ -123,3 +123,37 @@ def test_windows_match_gif_on_native_freesurfer_grid(
             expected = _window(display, surface_masks.pial)
             key = f"{ref.entities['ses']}/{ref.entities['run']}"
             assert info["intensity_limits"][key] == pytest.approx(expected)
+
+
+def test_each_tile_has_visible_subject_session_run_label(
+    montage_module, montage_inputs, tmp_path
+):
+    """A cropped cell must remain identifiable, even for a missing run."""
+    refs, masks = montage_inputs
+    affine = np.diag([5., 5., 5., 1.])
+    masks = SurfaceMasks(
+        nib.Nifti1Image(np.asarray(masks.white.dataobj), affine),
+        nib.Nifti1Image(np.asarray(masks.pial.dataobj), affine),
+    )
+    refs = [BoldRef(ref.path, dict(ref.entities, sub="07")) for ref in refs]
+    for ref in refs:
+        nib.Nifti1Image(np.zeros(masks.pial.shape, dtype=np.float32), affine).to_filename(ref.path)
+    paths = montage_module.write_montages(refs, masks, tmp_path / "labels.gif")
+    expected = {
+        "2/2": "sub-07 ses-2 run-2",
+        "2/10": "sub-07 ses-2 run-10",
+        "10/2": "sub-07 ses-10 run-2",
+        "10/10": "sub-07 ses-10 run-10",
+    }
+    for path in paths:
+        with Image.open(path) as image:
+            info = json.loads(image.info["montage"])
+            patches = []
+            for key, box in info["cells"].items():
+                tile = np.asarray(image.crop(box))
+                patch = tile[:18]
+                white = (patch[..., 0] > 150) & (patch[..., 1] > 150) & (patch[..., 2] > 150)
+                assert white.any(), f"No visible label inside {key}"
+                patches.append(patch.tobytes())
+            assert len(set(patches)) == 4, "Every tile needs its own identifiers"
+            assert info["cell_labels"] == expected
