@@ -1,0 +1,107 @@
+"""Rank full-volume BOLD spatial patterns using bounded-memory correlations."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+
+import nibabel as nib
+import numpy as np
+
+from fmriprepviz.render import _prepare
+
+
+@dataclass(frozen=True)
+class PairScore:
+    left: int
+    right: int
+    correlation: float
+
+    @property
+    def distance(self):
+        return 1.0 - self.correlation
+
+
+@dataclass(frozen=True)
+class ComparisonResult:
+    correlations: np.ndarray
+    pairs: list[PairScore]
+    means: np.ndarray
+    scales: np.ndarray
+    temporary_bytes: int
+    elapsed_seconds: float
+
+
+def input_label(ref):
+    subject = ref.entities.get("sub")
+    return " ".join(part for part in (f"sub-{subject}" if subject else "", ref.label) if part)
+
+
+def _standardize(ref, masks, inside, upsample):
+    display = _prepare(nib.load(ref.path), masks.pial, upsample)
+    values = np.asarray(display.dataobj, dtype=np.float64)[inside]
+    if not np.isfinite(values).all():
+        raise ValueError(f"Nonfinite brain intensities in {input_label(ref)} ({ref.path}).")
+    mean, scale = float(values.mean()), float(values.std())
+    if scale == 0 or not np.isfinite(scale):
+        raise ValueError(f"Zero or invalid brain variance in {input_label(ref)} ({ref.path}).")
+    return (values - mean) / scale, mean, scale
+
+
+def _fill_vectors(vectors, refs, masks, inside, upsample):
+    means, scales = [], []
+    for index, ref in enumerate(refs):
+        standardized, mean, scale = _standardize(ref, masks, inside, upsample)
+        vectors[index] = standardized
+        means.append(mean)
+        scales.append(scale)
+    vectors.flush()
+    return np.asarray(means), np.asarray(scales)
+
+
+def _correlation_matrix(vectors, block_size):
+    count, voxels = vectors.shape
+    gram = np.zeros((count, count), dtype=np.float64)
+    for start in range(0, voxels, block_size):
+        block = np.asarray(vectors[:, start:start + block_size], dtype=np.float64)
+        gram += block @ block.T
+    norms = np.sqrt(np.diag(gram))
+    correlations = np.clip(gram / np.outer(norms, norms), -1., 1.)
+    np.fill_diagonal(correlations, 1.)
+    return correlations
+
+
+def _rank_pairs(correlations):
+    count = len(correlations)
+    pairs = [PairScore(i, j, float(correlations[i, j]))
+             for i in range(count) for j in range(i + 1, count)]
+    return sorted(pairs, key=lambda pair: (-pair.distance, pair.left, pair.right))
+
+
+def compare_images(refs, masks, upsample=True, block_size=8192, temp_dir=None):
+    """Compare all unordered pairs on the full fixed anatomical pial mask.
+
+    Temporary float32 standardized vectors live on disk; float64 blockwise
+    accumulation bounds working memory and limits rounding error. Fill zeros
+    from limited fields of view remain part of the fixed-mask comparison.
+    """
+    start = perf_counter()
+    if len(refs) < 2:
+        raise ValueError("Pair comparison requires at least two BOLD references.")
+    if block_size <= 0:
+        raise ValueError("Comparison block size must be positive.")
+    inside = np.asarray(masks.pial.dataobj) > 0
+    voxels = int(inside.sum())
+    if voxels == 0:
+        raise ValueError("The pial mask contains no brain voxels.")
+    shape = (len(refs), voxels)
+    with TemporaryDirectory(prefix="fmriprepviz-pairs-", dir=temp_dir) as directory:
+        vectors = np.memmap(Path(directory) / "vectors.dat", mode="w+",
+                            dtype=np.float32, shape=shape)
+        try:
+            means, scales = _fill_vectors(vectors, refs, masks, inside, upsample)
+            correlations = _correlation_matrix(vectors, block_size)
+        finally:
+            vectors._mmap.close()
+    return ComparisonResult(correlations, _rank_pairs(correlations), means, scales,
+                            len(refs) * voxels * 4, perf_counter() - start)
