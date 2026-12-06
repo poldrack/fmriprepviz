@@ -118,3 +118,14 @@ pairs, inspect the top five comparisons, and generate the new report/TSV in
 /Volumes/extdata1/NSD/qc. Report runtime and temporary storage usage. Existing
 uncommitted contrast/label changes belong to previous authorized work and must
 be preserved.
+
+## Mask selection update (approved user request, 2026-12-06)
+
+Comparison defaults to cortical ribbon voxels (ribbon.mgz labels 3 and 42),
+computed as the filled pial mask minus its white interior. `--comparison-mask
+full` restores labels 2/3/41/42. Compute means, standard deviations, correlations,
+cut-selection energy and difference display limits only within the selected
+mask. Difference colors are restricted to that mask; A/B retain full anatomical
+context using the selected mask's intensity standardization. Report mode and
+voxel count in both HTML and TSV. This supersedes full-pial-mask scoring above.
+An empty selected mask is an error; no automatic fallback to the other mode.

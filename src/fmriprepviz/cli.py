@@ -74,6 +74,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="rank all spatial-pattern pairs and visualize the top N in a separate HTML report",
     )
     parser.add_argument(
+        "--comparison-mask", choices=("cortex", "full"), default="cortex",
+        help="comparison voxels: cortical ribbon (default) or full filled pial mask",
+    )
+    parser.add_argument(
         "--no-html", action="store_true", help="skip the HTML viewer"
     )
     parser.add_argument(
@@ -159,8 +163,10 @@ def _run(args) -> int:
 def _compare_inputs(args, refs, masks):
     if args.compare_pairs is None:
         return None
-    print(f"comparing {len(refs)} full-volume spatial patterns", file=sys.stderr)
-    comparison = compare_images(refs, masks, upsample=not args.no_upsample)
+    print(f"comparing {len(refs)} spatial patterns using the {args.comparison_mask} mask",
+          file=sys.stderr)
+    comparison = compare_images(refs, masks, upsample=not args.no_upsample,
+                                mask_mode=args.comparison_mask)
     print(f"ranked {len(comparison.pairs)} pairs in {comparison.elapsed_seconds:.1f}s; "
           f"temporary storage {comparison.temporary_bytes / 1048576:.1f} MiB (removed)",
           file=sys.stderr)

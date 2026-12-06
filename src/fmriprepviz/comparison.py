@@ -30,11 +30,25 @@ class ComparisonResult:
     scales: np.ndarray
     temporary_bytes: int
     elapsed_seconds: float
+    mask_mode: str
+    mask_voxels: int
 
 
 def input_label(ref):
     subject = ref.entities.get("sub")
     return " ".join(part for part in (f"sub-{subject}" if subject else "", ref.label) if part)
+
+
+def comparison_mask(masks, mode="cortex"):
+    """Select ribbon labels 3/42 (cortex) or 2/3/41/42 (filled pial)."""
+    inside = np.asarray(masks.pial.dataobj) > 0
+    if mode == "cortex":
+        inside &= np.asarray(masks.white.dataobj) == 0
+    elif mode != "full":
+        raise ValueError(f"Unknown comparison mask {mode!r}; use cortex or full.")
+    if not inside.any():
+        raise ValueError(f"The {mode} comparison mask contains no voxels.")
+    return inside
 
 
 def _standardize(ref, masks, inside, upsample):
@@ -78,8 +92,9 @@ def _rank_pairs(correlations):
     return sorted(pairs, key=lambda pair: (-pair.distance, pair.left, pair.right))
 
 
-def compare_images(refs, masks, upsample=True, block_size=8192, temp_dir=None):
-    """Compare all unordered pairs on the full fixed anatomical pial mask.
+def compare_images(refs, masks, upsample=True, block_size=8192, temp_dir=None,
+                   mask_mode="cortex"):
+    """Compare all unordered pairs on the fixed cortical ribbon by default.
 
     Temporary float32 standardized vectors live on disk; float64 blockwise
     accumulation bounds working memory and limits rounding error. Fill zeros
@@ -90,10 +105,8 @@ def compare_images(refs, masks, upsample=True, block_size=8192, temp_dir=None):
         raise ValueError("Pair comparison requires at least two BOLD references.")
     if block_size <= 0:
         raise ValueError("Comparison block size must be positive.")
-    inside = np.asarray(masks.pial.dataobj) > 0
+    inside = comparison_mask(masks, mask_mode)
     voxels = int(inside.sum())
-    if voxels == 0:
-        raise ValueError("The pial mask contains no brain voxels.")
     shape = (len(refs), voxels)
     with TemporaryDirectory(prefix="fmriprepviz-pairs-", dir=temp_dir) as directory:
         vectors = np.memmap(Path(directory) / "vectors.dat", mode="w+",
@@ -104,4 +117,4 @@ def compare_images(refs, masks, upsample=True, block_size=8192, temp_dir=None):
         finally:
             vectors._mmap.close()
     return ComparisonResult(correlations, _rank_pairs(correlations), means, scales,
-                            len(refs) * voxels * 4, perf_counter() - start)
+                            len(refs) * voxels * 4, perf_counter() - start, mask_mode, voxels)

@@ -24,7 +24,7 @@ summary { cursor: pointer; padding: 10px 0; } [hidden] { display: none !importan
 <body>
 <h1>Spatial-pattern differences</h1>
 <p id="summary"></p>
-<p class="muted">Pairs are ranked by 1 − Pearson correlation across the full fixed 3D pial mask.
+<p class="muted">Pairs are ranked by 1 − Pearson correlation across <span id="mask-description"></span>.
 Uniform brightness offsets and positive scaling are removed. A high score flags a spatial
 pattern change; it does not identify its cause. Coverage loss remains in the comparison.</p>
 <h2>All-image comparison</h2>
@@ -45,13 +45,14 @@ White lines separate sessions; the outline marks the selected ranked pair.</p>
 <img id="blink-frame" hidden alt="Alternating image A and image B at identical cuts and contrast">
 <figcaption id="blink-label" hidden></figcaption></figure>
 <p class="muted">Each orientation shows the slice with the largest summed squared standardized
-difference inside the brain. Coordinates are printed on the panels. These selected slices explain
+difference inside the selected comparison mask. Coordinates are printed on the panels. These selected slices explain
 the ranking but do not show the entire volume. A/B use the same −2 to +2 standard-deviation window.
-Red contours mark the white and pial masks; difference-panel contours are gray.</p>
+Red contours mark the white and pial masks; difference-panel contours are gray.
+A/B retain anatomical context, but difference colors are restricted to the selected comparison mask.</p>
 <p id="difference-note" class="muted"></p>
 <details><summary>Method and computation details</summary><p id="resources"></p>
 <p>The mean and population standard deviation are computed separately for each image within
-the same pial mask, after resampling onto its anatomical grid. Differences are B minus A in
+the selected comparison mask, after resampling onto its anatomical grid. Differences are B minus A in
 these standardized units: red means higher standardized signal in B; blue means lower.
 No clipping is used for scoring. Squared standardized differences average to twice (1 − r).
 No additional registration or smoothing is performed. Resampling fill zeros remain inside
@@ -72,6 +73,10 @@ const blinkLabel = document.getElementById("blink-label");
 const blinkButton = document.getElementById("blink");
 let index = 0, timer = null, phase = 0;
 const n = data.labels.length;
+const maskName = data.mask_mode === "cortex"
+    ? "the fixed cortical ribbon (ribbon.mgz labels 3 and 42)"
+    : "the full filled pial mask (ribbon.mgz labels 2, 3, 41 and 42; includes interior tissue and CSF)";
+document.getElementById("mask-description").textContent = `${maskName}, ${data.mask_voxels.toLocaleString()} voxels`;
 const maximum = Math.max(0.000001, ...data.distances.map(row => Math.max(...row)));
 document.getElementById("summary").textContent = `${n} images · ${data.pair_count.toLocaleString()} unique pairs · showing the top ${data.pairs.length}`;
 document.getElementById("legend-max").textContent = `${maximum.toFixed(4)} · most different in this dataset`;

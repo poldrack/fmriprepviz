@@ -175,8 +175,21 @@ pair, full identifiers, source paths, correlations, and distances. Existing
 filters select which inputs are compared. `--no-html` only suppresses the movie
 viewer; an explicitly requested comparison report is still written.
 
-Pairs are ranked by **1 − Pearson spatial correlation** across the full fixed
-3D pial mask after anatomical-grid resampling. Each image is standardized by
+By default, comparisons use only the **cortical ribbon**: labels `3` and `42`
+in FreeSurfer's `ribbon.mgz`, between the white and pial surfaces. To use the
+previous filled pial mask (labels `2`, `3`, `41`, `42`, including interior
+tissue and CSF), add `--comparison-mask full`:
+
+```bash
+uv run fmriprepviz /path/to/fmriprep --subject 07 --compare-pairs 5 --comparison-mask full -o qc.gif
+```
+
+The HTML report and TSV record the mask mode and voxel count. This setting
+controls scoring, intensity standardization, informative slice selection,
+and difference-map display. The A/B panels retain anatomical context.
+
+Pairs are ranked by **1 − Pearson spatial correlation** across the selected
+fixed 3D mask after anatomical-grid resampling. Each image is standardized by
 its within-mask mean and population standard deviation, so uniform positive
 intensity scaling and offsets do not affect ranking. No extra registration,
 smoothing, or per-pair remasking is performed. Coverage loss stays in the

@@ -19,14 +19,15 @@ def _encode_views(views):
 
 def _write_scores(refs, result, path):
     fields = ["rank", "image_a", "image_b", "image_a_path", "image_b_path",
-              "correlation", "distance"]
+              "correlation", "distance", "comparison_mask", "mask_voxels"]
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream, delimiter="\t")
         writer.writerow(fields)
         for rank, pair in enumerate(result.pairs, 1):
             a, b = refs[pair.left], refs[pair.right]
             writer.writerow([rank, input_label(a), input_label(b), str(a.path), str(b.path),
-                             format(pair.correlation, ".17g"), format(pair.distance, ".17g")])
+                             format(pair.correlation, ".17g"), format(pair.distance, ".17g"),
+                             result.mask_mode, result.mask_voxels])
 
 
 def write_comparison_report(refs, masks, result, output, count, upsample=True):
@@ -35,7 +36,8 @@ def write_comparison_report(refs, masks, result, output, count, upsample=True):
         raise ValueError("The comparison count must be positive.")
     start = perf_counter()
     views, limit = render_comparisons(refs, masks, result, count, upsample)
-    payload = dict(labels=[input_label(ref) for ref in refs],
+    payload = dict(mask_mode=result.mask_mode, mask_voxels=result.mask_voxels,
+                   labels=[input_label(ref) for ref in refs],
                    sessions=[ref.entities.get("ses", "none") for ref in refs],
                    paths=[str(ref.path) for ref in refs],
                    distances=(1. - result.correlations).tolist(),

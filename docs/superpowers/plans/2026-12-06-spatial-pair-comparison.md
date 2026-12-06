@@ -58,3 +58,11 @@ Files: src/fmriprepviz/cli.py; tests/test_cli.py; README.md.
 - Final validation: 131 passed, 1 skipped with built-wheel validation enabled. Installed wheel generated a comparison report via uvx from outside the checkout. Browser navigation, blinking, hover and escaping verified.
 - NSD subject 07: 240 inputs, 28,680 unique unordered pairs, top five visualized. Scoring 70.49 s; total 90.56 s; temporary vectors 816.4 MiB, cleaned. Highest distance 0.153098 (nsd07/run-04 vs nsd12/run-01).
 - User steering resolved: old uvx tool environment regenerated unlabeled montages. Restored all three labeled/contrast-correct PNGs; verified uncached uvx builds use current source. README documents --no-cache for local-checkout runs (refresh/reinstall/cache-clean alone did not update this existing environment).
+
+## Cortical-default follow-up (2026-12-06)
+- User requested cortical-ribbon-only comparison by default, with full-mask CLI opt-in.
+- Committed seven observed failing mask/CLI/report tests before implementation.
+- Default mode cortex selects pial minus white (ribbon labels 3/42); --comparison-mask full restores the previous mask.
+- Selected mask drives scores, normalization, informative cuts, displayed difference colors and their scale. A/B retains anatomical context. HTML and TSV store mask mode/count.
+- Full suite with wheel asset check: 136 passed, 1 skipped. Real subject mask matches labels 3/42 exactly (427,647 voxels).
+- Regenerated and browser-verified subject-07 report/TSV: 28,680 cortical scores, top five panels. Top pair nsd07/run-01 vs nsd10/run-08 (r=0.823822). Scoring 70.16 s; total 90.86 s; temporary storage 391.5 MiB, removed.

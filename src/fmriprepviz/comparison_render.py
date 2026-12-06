@@ -11,7 +11,7 @@ import nibabel as nib
 import numpy as np
 from nilearn.image import reorder_img
 
-from fmriprepviz.comparison import input_label
+from fmriprepviz.comparison import comparison_mask, input_label
 from fmriprepviz.montage import _resample
 from fmriprepviz.render import _prepare
 
@@ -25,6 +25,7 @@ class PairImages:
     b: nib.Nifti1Image
     difference: nib.Nifti1Image
     cuts: dict
+    mask: nib.Nifti1Image
 
 
 def select_difference_cuts(difference, mask):
@@ -46,14 +47,17 @@ def select_difference_cuts(difference, mask):
 
 
 def prepare_pair(refs, masks, result, pair, upsample=True):
-    inside = np.asarray(masks.pial.dataobj) > 0
+    inside = comparison_mask(masks, result.mask_mode)
+    pial = np.asarray(masks.pial.dataobj) > 0
+    mask = nib.Nifti1Image(inside.astype(np.uint8), masks.pial.affine)
     images = []
     for index in (pair.left, pair.right):
         display = _prepare(nib.load(refs[index].path), masks.pial, upsample)
         values = (np.asarray(display.dataobj, dtype=float) - result.means[index]) / result.scales[index]
-        images.append(nib.Nifti1Image(np.where(inside, values, 0.), masks.pial.affine))
-    difference = nib.Nifti1Image(images[1].get_fdata() - images[0].get_fdata(), masks.pial.affine)
-    return PairImages(*images, difference, select_difference_cuts(difference, masks.pial))
+        images.append(nib.Nifti1Image(np.where(pial, values, 0.), masks.pial.affine))
+    values = np.where(inside, images[1].get_fdata() - images[0].get_fdata(), 0.)
+    difference = nib.Nifti1Image(values, masks.pial.affine)
+    return PairImages(*images, difference, select_difference_cuts(difference, mask), mask)
 
 
 def _slice_arrays(prepared, masks):
@@ -62,6 +66,7 @@ def _slice_arrays(prepared, masks):
                for name, img in [("a", prepared.a), ("b", prepared.b),
                                  ("difference", prepared.difference)]}
     volumes["pial"] = np.asarray(target.dataobj) > 0
+    volumes["comparison"] = np.asarray(_resample(prepared.mask, target, "nearest").dataobj) > 0
     volumes["white"] = np.asarray(_resample(masks.white, target, "nearest").dataobj) > 0
     slices = []
     for axis, mode in enumerate(MODES):
@@ -75,7 +80,8 @@ def _slice_arrays(prepared, masks):
 
 
 def _draw_slice(axis, section, field, limit):
-    data = np.ma.masked_where(~section["pial"], section[field])
+    mask = section["comparison"] if field == "difference" else section["pial"]
+    data = np.ma.masked_where(~mask, section[field])
     height, width = data.shape
     sx, sy = section["spacing"]
     extent = (0, width * sx, 0, height * sy)
@@ -117,7 +123,7 @@ def _render_panel(slices, cuts, fields, title, limit):
         if "difference" in fields:
             color_axis = figure.add_axes([.93, .09, .015, .2])
             bar = figure.colorbar(artist, cax=color_axis)
-            bar.set_label("B − A (within-brain SD units)", color="white", fontsize=9)
+            bar.set_label("B − A (within-mask SD units)", color="white", fontsize=9)
             bar.ax.tick_params(colors="white", labelsize=8)
         buffer = io.BytesIO()
         figure.savefig(buffer, format="png", facecolor=figure.get_facecolor())
@@ -138,7 +144,7 @@ def render_comparisons(refs, masks, result, count, upsample=True):
     if count <= 0:
         raise ValueError("The comparison count must be positive.")
     collected = _collect_views(refs, masks, result, count, upsample)
-    values = np.concatenate([np.abs(section["difference"][section["pial"]])
+    values = np.concatenate([np.abs(section["difference"][section["comparison"]])
                              for view in collected for section in view["slices"]])
     limit = float(np.percentile(values, 98)) if values.size else 0.
     limit = limit if limit > 1e-7 else 1.
