@@ -162,3 +162,15 @@ def test_empty_cortex_and_unknown_mask_rejected(comparison, comparison_inputs):
     assert comparison.compare_images(refs, all_white, mask_mode="full").mask_voxels == 64
     with pytest.raises(ValueError, match="mask"):
         comparison.compare_images(refs, masks, mask_mode="unknown")
+
+
+def test_image_rankings_exclude_self_and_sort_stably():
+    from fmriprepviz.comparison import rank_images
+    matrix = np.array([[1., .8, .2], [.8, 1., .4], [.2, .4, 1.]])
+    rows = rank_images(matrix)
+    assert [r["index"] for r in rows] == [2, 0, 1]
+    assert [r["mean_distance"] for r in rows] == pytest.approx([.7, .5, .4])
+    assert [r["comparisons"] for r in rows] == [2, 2, 2]
+    two = rank_images(np.array([[1., .25], [.25, 1.]]))
+    assert [r["index"] for r in two] == [0, 1]
+    assert [r["mean_distance"] for r in two] == [.75, .75]
