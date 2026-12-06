@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spatial-pattern pair comparisons</title>
+<style>
+:root { color-scheme: dark; font: 15px system-ui, sans-serif; }
+body { margin: 0 auto; padding: 24px; max-width: 1250px; background: #111; color: #eee; }
+h1 { margin-bottom: .4em; } p { line-height: 1.5; }
+.muted { color: #bbb; } .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+button, select { padding: 8px; background: #292929; color: white; border: 1px solid #777; border-radius: 4px; }
+select { max-width: 100%; flex: 1; min-width: 240px; }
+button:focus-visible, select:focus-visible { outline: 2px solid #64c6ff; }
+figure { margin: 12px 0; } img { width: 100%; height: auto; }
+#heatmap { width: min(100%, 650px); height: auto; border: 1px solid #555; cursor: crosshair; }
+.legend { width: min(100%,650px); display: flex; justify-content: space-between; }
+.gradient { width: min(100%,650px); height: 12px; background: linear-gradient(to right,rgb(20,35,65),rgb(255,210,85)); }
+#hover-label { min-height: 3.3em; overflow-wrap: anywhere; }
+#pair-label { overflow-wrap: anywhere; }
+summary { cursor: pointer; padding: 10px 0; } [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Spatial-pattern differences</h1>
+<p id="summary"></p>
+<p class="muted">Pairs are ranked by 1 − Pearson correlation across the full fixed 3D pial mask.
+Uniform brightness offsets and positive scaling are removed. A high score flags a spatial
+pattern change; it does not identify its cause. Coverage loss remains in the comparison.</p>
+<h2>All-image comparison</h2>
+<p class="muted">Rows and columns follow input order. Hover for image identifiers and score.
+White lines separate sessions; the outline marks the selected ranked pair.</p>
+<canvas id="heatmap" width="720" height="720" role="img" aria-label="All-pair spatial correlation distance heatmap"></canvas>
+<div class="gradient"></div><div class="legend"><span>0 · most similar</span><span id="legend-max"></span></div>
+<p id="hover-label" aria-live="polite">Hover over the heatmap to inspect a pair. All scores are also in the companion TSV.</p>
+<h2>Most different pairs</h2>
+<div class="controls">
+<button id="previous" type="button">Previous pair</button>
+<select id="pair-select" aria-label="Ranked image pair"></select>
+<button id="next" type="button">Next pair</button>
+<button id="blink" type="button" aria-pressed="false">Blink A/B</button>
+</div>
+<p id="pair-label"></p>
+<figure><img id="overview" alt="Image A, image B and signed B minus A differences, in three orientations">
+<img id="blink-frame" hidden alt="Alternating image A and image B at identical cuts and contrast">
+<figcaption id="blink-label" hidden></figcaption></figure>
+<p class="muted">Each orientation shows the slice with the largest summed squared standardized
+difference inside the brain. Coordinates are printed on the panels. These selected slices explain
+the ranking but do not show the entire volume. A/B use the same −2 to +2 standard-deviation window.
+Red contours mark the white and pial masks; difference-panel contours are gray.</p>
+<p id="difference-note" class="muted"></p>
+<details><summary>Method and computation details</summary><p id="resources"></p>
+<p>The mean and population standard deviation are computed separately for each image within
+the same pial mask, after resampling onto its anatomical grid. Differences are B minus A in
+these standardized units: red means higher standardized signal in B; blue means lower.
+No clipping is used for scoring. Squared standardized differences average to twice (1 − r).
+No additional registration or smoothing is performed. Resampling fill zeros remain inside
+the mask; field-of-view differences may therefore contribute to a high score.
+When displayed differences are effectively zero, the difference window falls back to ±1 SD.
+Constant or nonfinite masked inputs are rejected. Repeated appearances of an outlying run
+are retained in the top pairs. Display-only percentile clipping can hide extreme amplitudes.</p></details>
+<script id="comparison-data" type="application/json">__COMPARISON_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("comparison-data").textContent);
+const select = document.getElementById("pair-select");
+const canvas = document.getElementById("heatmap");
+const context = canvas.getContext("2d");
+const overview = document.getElementById("overview");
+const blinkFrame = document.getElementById("blink-frame");
+const blinkLabel = document.getElementById("blink-label");
+const blinkButton = document.getElementById("blink");
+let index = 0, timer = null, phase = 0;
+const n = data.labels.length;
+const maximum = Math.max(0.000001, ...data.distances.map(row => Math.max(...row)));
+document.getElementById("summary").textContent = `${n} images · ${data.pair_count.toLocaleString()} unique pairs · showing the top ${data.pairs.length}`;
+document.getElementById("legend-max").textContent = `${maximum.toFixed(4)} · most different in this dataset`;
+document.getElementById("difference-note").textContent = `Difference colors share one symmetric window across the displayed pairs: ±${data.difference_limit.toFixed(3)} SD units, based on the 98th percentile of absolute displayed differences (values beyond this are clipped for display).`;
+document.getElementById("resources").textContent = `Scoring: ${data.scoring_seconds.toFixed(1)} s. Rendering: ${data.rendering_seconds.toFixed(1)} s. Temporary vector storage: ${(data.temporary_bytes / 1048576).toFixed(1)} MiB; removed after scoring.`;
+for (const pair of data.pairs) {
+    const option = document.createElement("option");
+    option.textContent = `#${pair.rank} · ${pair.distance.toFixed(4)} · ${data.labels[pair.left]} ↔ ${data.labels[pair.right]}`;
+    option.value = pair.rank - 1;
+    select.appendChild(option);
+}
+function drawHeatmap() {
+    const size = canvas.width / n;
+    for (let row = 0; row < n; row++) for (let col = 0; col < n; col++) {
+        const t = data.distances[row][col] / maximum;
+        context.fillStyle = `rgb(${20 + 235*t},${35 + 175*t},${65 + 20*t})`;
+        context.fillRect(col*size, row*size, size+0.5, size+0.5);
+    }
+    context.strokeStyle = "#fff9"; context.lineWidth = 1;
+    for (let i = 1; i < n; i++) if (data.sessions[i] !== data.sessions[i-1]) {
+        context.beginPath(); context.moveTo(i*size,0); context.lineTo(i*size,canvas.height);
+        context.moveTo(0,i*size); context.lineTo(canvas.width,i*size); context.stroke();
+    }
+    const pair = data.pairs[index];
+    context.strokeStyle = "#ff5aff"; context.lineWidth = 2;
+    context.strokeRect(pair.right*size, pair.left*size, Math.max(size,3), Math.max(size,3));
+    context.strokeRect(pair.left*size, pair.right*size, Math.max(size,3), Math.max(size,3));
+}
+function stopBlink() {
+    if (timer !== null) clearInterval(timer);
+    timer = null; blinkFrame.hidden = true; blinkLabel.hidden = true; overview.hidden = false;
+    blinkButton.textContent = "Blink A/B"; blinkButton.setAttribute("aria-pressed", "false");
+}
+function showPair(value) {
+    stopBlink(); index = (value + data.pairs.length) % data.pairs.length; select.value = index;
+    const pair = data.pairs[index]; overview.src = pair.overview;
+    document.getElementById("pair-label").textContent = `#${pair.rank} · r = ${pair.correlation.toFixed(6)} · 1 − r = ${pair.distance.toFixed(6)} | A: ${data.labels[pair.left]} | B: ${data.labels[pair.right]}`;
+    drawHeatmap();
+}
+function blinkStep() {
+    const pair = data.pairs[index]; const isA = phase % 2 === 0;
+    blinkFrame.src = isA ? pair.a : pair.b;
+    blinkLabel.textContent = `${isA ? "A" : "B"}: ${data.labels[isA ? pair.left : pair.right]}`;
+    phase++;
+}
+blinkButton.addEventListener("click", () => {
+    if (timer !== null) { stopBlink(); return; }
+    overview.hidden = true; blinkFrame.hidden = false; blinkLabel.hidden = false;
+    phase = 0; blinkStep(); timer = setInterval(blinkStep, 600);
+    blinkButton.textContent = "Stop blinking"; blinkButton.setAttribute("aria-pressed", "true");
+});
+select.addEventListener("change", () => showPair(Number(select.value)));
+document.getElementById("previous").addEventListener("click", () => showPair(index-1));
+document.getElementById("next").addEventListener("click", () => showPair(index+1));
+canvas.addEventListener("mousemove", event => {
+    const bounds = canvas.getBoundingClientRect();
+    const col = Math.min(n-1, Math.max(0, Math.floor((event.clientX-bounds.left)/bounds.width*n)));
+    const row = Math.min(n-1, Math.max(0, Math.floor((event.clientY-bounds.top)/bounds.height*n)));
+    document.getElementById("hover-label").textContent = `Row: ${data.labels[row]} | Column: ${data.labels[col]} | 1 − r = ${data.distances[row][col].toFixed(6)}`;
+});
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopBlink(); });
+showPair(0);
+</script>
+</body>
+</html>

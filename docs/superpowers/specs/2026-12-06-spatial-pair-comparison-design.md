@@ -4,8 +4,7 @@
 
 The user wants to identify the most different pairs of BOLD reference images
 and see how they differ. They selected spatial-pattern differences as the
-starting point. The following implementation choices are proposals, pending
-approval. Build on the existing single-subject space-T1w workflow, original
+starting point. The following implementation choices were approved by the user on 2026-12-06. Build on the existing single-subject space-T1w workflow, original
 3D inputs, fixed anatomical grid, and FreeSurfer pial/white masks.
 
 ## Approaches

@@ -13,9 +13,32 @@ anything that appears to move as the movie plays is misregistration.
 - A FreeSurfer subject directory containing `mri/ribbon.mgz`
 - `ffmpeg` on `PATH`, only if you want MP4 output
 
+## Run with uvx
+
+Run directly from GitHub without cloning or installing the command on your PATH:
+
+```bash
+uvx --from git+https://github.com/poldrack/fmriprepviz.git fmriprepviz /path/to/fmriprep --subject 01 -o qc.gif
+```
+
+Or run from a local checkout:
+
+```bash
+uvx --no-cache --from . fmriprepviz --help
+uvx --no-cache --from . fmriprepviz /path/to/fmriprep --subject 01 -o qc.gif
+```
+
+When running from another directory, replace `.` with the absolute path to the
+checkout. `--no-cache` ensures a development checkout is rebuilt rather than
+running an older cached tool environment; it also reinstalls dependencies.
+For frequent development runs, prefer `uv run --project /path/to/fmriprepviz
+fmriprepviz ...`. `uvx` builds the package and installs its Python dependencies in an
+isolated cached environment. All options below also work with `uvx`.
+MP4 output still requires `ffmpeg` on `PATH`.
+
 ## Install
 
-For development (clones the repo and runs commands with `uv run`):
+For development, clone the repository and run:
 
 ```bash
 uv sync
@@ -115,7 +138,8 @@ uv run fmriprepviz /path/to/fmriprep --subject 07 --task nsdcore \
 
 Alongside the movie and viewer, this writes `qc_sagittal.png`,
 `qc_coronal.png`, and `qc_axial.png`. Sessions are rows and runs are columns,
-naturally sorted; absent runs are marked `missing`. Each cell must contain
+naturally sorted; absent runs are marked `missing`. Each tile also includes a
+small subject/session/run label so it remains identifiable when zoomed in. Each cell must contain
 one image: use the existing filters to select a task if tasks share run
 numbers. Multiple acquisitions or echoes within a cell are rejected.
 
@@ -126,15 +150,47 @@ physical scale, and a tight crop around the pial mask with one voxel of
 padding. Tissue outside that crop is omitted. Coronal and axial views show
 left on the left; sagittal views show posterior on the left.
 
-**There is no per-image intensity normalization.** All three montages use
-one linear grayscale mapping from the finite minimum to maximum across the
-cropped, displayed slices in the selected inputs. The common limits are
-printed in each image and stored with the cell layout in PNG metadata.
-Thus source brightness differences remain visible; extreme values can reduce
-contrast. Changing the selected inputs can change the common limits.
+Each montage cell uses **the same intensity scaling as its corresponding GIF
+frame**: the 2nd and 98th percentiles inside the full 3D pial mask after
+resampling onto the anatomical grid. All three orientations for a given run
+share that run's window. This enhances local contrast; absolute brightness
+between runs is not preserved. The per-cell limits are stored in PNG metadata,
+and the scaling method is printed in each image.
 `--no-upsample` selects nearest-neighbour spatial resampling rather than
-linear interpolation. The movie and HTML retain their existing independent
-per-frame intensity scaling.
+linear interpolation, for both the movie and montages.
+
+## Find the most different spatial patterns
+
+Add `--compare-pairs 5` to rank all unique image pairs and inspect the five
+most different:
+
+```bash
+uv run fmriprepviz /path/to/fmriprep --subject 07 --compare-pairs 5 -o qc.gif
+```
+
+This also writes `qc_comparisons.html` and `qc_pairs.tsv`. The self-contained
+report includes an all-pair heatmap, ranked pair selector, A/B blink control,
+and aligned A / B / signed-difference panels. The TSV contains every unordered
+pair, full identifiers, source paths, correlations, and distances. Existing
+filters select which inputs are compared. `--no-html` only suppresses the movie
+viewer; an explicitly requested comparison report is still written.
+
+Pairs are ranked by **1 − Pearson spatial correlation** across the full fixed
+3D pial mask after anatomical-grid resampling. Each image is standardized by
+its within-mask mean and population standard deviation, so uniform positive
+intensity scaling and offsets do not affect ranking. No extra registration,
+smoothing, or per-pair remasking is performed. Coverage loss stays in the
+comparison as resampling fill zeros. Nonfinite or constant masked images
+produce a clear error rather than an undefined score.
+
+Each orientation shows the slice with the largest summed squared standardized
+difference; ties favor the center of the brain. A/B share a −2 to +2 SD window.
+Difference maps show B minus A, with a symmetric color window shared across
+the selected pairs, based on the 98th percentile of absolute displayed
+differences. Display clipping does not change scores. A high score identifies
+pattern changes, not their cause; repeat appearances of an outlying run are
+retained. Temporary vectors are stored on disk and removed after scoring;
+working memory is bounded by voxel blocks rather than all full volumes.
 
 ## Scope
 

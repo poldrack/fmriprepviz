@@ -104,3 +104,19 @@ def test_rejects_insufficient_images_empty_mask_and_invalid_blocks(
     empty = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), np.eye(4))
     with pytest.raises(ValueError, match="mask"):
         comparison.compare_images(refs, SurfaceMasks(empty, empty))
+
+
+@pytest.mark.parametrize("upsample", [True, False])
+def test_fractional_grid_uses_requested_interpolation(comparison, comparison_inputs, upsample):
+    grid = np.indices((4, 4, 4))
+    a = (grid[0] ** 2 + grid[1] * .25 + grid[2] * .125).astype(np.float32)
+    refs, masks = comparison_inputs([a, a])
+    affine = np.eye(4)
+    affine[0, 3] = .5
+    nib.Nifti1Image(a, affine).to_filename(refs[1].path)
+    expected = np.zeros_like(a)
+    expected[1:] = (a[:-1] + a[1:]) / 2 if upsample else a[1:]
+    result = comparison.compare_images(refs, masks, upsample=upsample)
+    assert result.correlations[0, 1] == pytest.approx(
+        np.corrcoef(a.ravel(), expected.ravel())[0, 1], abs=1e-7
+    )

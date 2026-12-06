@@ -10,6 +10,8 @@ import nibabel as nib
 from nibabel.filebasedimages import ImageFileError
 from nilearn.image.resampling import BoundingBoxError
 
+from fmriprepviz.comparison import compare_images
+from fmriprepviz.comparison_report import write_comparison_report
 from fmriprepviz.cuts import DEFAULT_N_CUTS, select_cuts
 from fmriprepviz.discovery import NoBoldRefsError, find_boldrefs
 from fmriprepviz.montage import montage_grid, write_montages
@@ -65,7 +67,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--montages", action="store_true",
-        help="also write three session-by-run PNG montages with a shared intensity scale",
+        help="also write three session-by-run PNG montages with the same per-frame contrast as the movie",
+    )
+    parser.add_argument(
+        "--compare-pairs", type=int, metavar="N",
+        help="rank all spatial-pattern pairs and visualize the top N in a separate HTML report",
     )
     parser.add_argument(
         "--no-html", action="store_true", help="skip the HTML viewer"
@@ -104,9 +110,13 @@ def main(argv=None) -> int:
 
 def _run(args) -> int:
     _validate_fps(args.fps)
+    if args.compare_pairs is not None and args.compare_pairs <= 0:
+        raise ValueError("--compare-pairs must be positive.")
     refs = find_boldrefs(
         args.derivatives, args.subject, ses=args.ses, task=args.task, run=args.run
     )
+    if args.compare_pairs is not None and len(refs) < 2:
+        raise ValueError("Pair comparison requires at least two BOLD references.")
     if args.montages:
         montage_grid(refs)
     if len(refs) == 1:
@@ -118,6 +128,7 @@ def _run(args) -> int:
     masks = load_surface_masks(
         resolve_fs_dir(args.derivatives, args.subject, args.fs_dir)
     )
+    comparison = _compare_inputs(args, refs, masks)
     cuts = _resolve_cuts(args, masks)
     frames = _render_frames(refs, masks, cuts, upsample=not args.no_upsample)
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -136,7 +147,24 @@ def _run(args) -> int:
     if args.montages:
         for path in write_montages(refs, masks, args.output, upsample=not args.no_upsample):
             print(f"wrote {path}", file=sys.stderr)
+    if comparison is not None:
+        for path in write_comparison_report(
+            refs, masks, comparison, args.output, args.compare_pairs,
+            upsample=not args.no_upsample,
+        ):
+            print(f"wrote {path}", file=sys.stderr)
     return 0
+
+
+def _compare_inputs(args, refs, masks):
+    if args.compare_pairs is None:
+        return None
+    print(f"comparing {len(refs)} full-volume spatial patterns", file=sys.stderr)
+    comparison = compare_images(refs, masks, upsample=not args.no_upsample)
+    print(f"ranked {len(comparison.pairs)} pairs in {comparison.elapsed_seconds:.1f}s; "
+          f"temporary storage {comparison.temporary_bytes / 1048576:.1f} MiB (removed)",
+          file=sys.stderr)
+    return comparison
 
 
 def _validate_fps(fps: int) -> None:

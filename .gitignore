@@ -8,3 +8,4 @@ build/
 *.gif
 *.mp4
 *.html
+!src/fmriprepviz/comparison_template.html

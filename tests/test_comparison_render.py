@@ -82,3 +82,26 @@ def test_identical_images_select_brain_slices_instead_of_empty_edge(renderer):
         nib.Nifti1Image(data, np.eye(4)), nib.Nifti1Image(mask, np.eye(4))
     )
     assert cuts == {"x": [4.], "y": [4.], "z": [4.]}
+
+
+def test_permuted_anisotropic_grid_keeps_images_masks_and_spacing_aligned(renderer):
+    from fmriprepviz.ribbon import SurfaceMasks
+    grid = np.indices((5, 6, 7))
+    data = (grid[0] * 100 + grid[1] * 10 + grid[2]).astype(float)
+    affine = np.array([[0., -3, 0, 15], [2, 0, 0, -4], [0, 0, 4, -12], [0, 0, 0, 1]])
+    mask = ((grid[0] > 0) & (grid[1] > 0) & (grid[2] > 0)).astype(np.uint8)
+    image = nib.Nifti1Image(data, affine)
+    mask_image = nib.Nifti1Image(mask, affine)
+    prepared = renderer.PairImages(image, image, image, {"x": [6.], "y": [0.], "z": [0.]})
+    slices = renderer._slice_arrays(prepared, SurfaceMasks(mask_image, mask_image))
+    canonical = data.transpose(1, 0, 2)[::-1]
+    canonical_mask = mask.transpose(1, 0, 2)[::-1] > 0
+    for axis, (index, spacing) in enumerate([(2, (2., 4.)), (2, (3., 4.)), (3, (3., 2.))]):
+        selector = [slice(None)] * 3
+        selector[axis] = index
+        expected = np.rot90(canonical[tuple(selector)])
+        for field in ("a", "b", "difference"):
+            np.testing.assert_allclose(slices[axis][field], expected)
+        np.testing.assert_array_equal(slices[axis]["pial"], np.rot90(canonical_mask[tuple(selector)]))
+        np.testing.assert_array_equal(slices[axis]["white"], slices[axis]["pial"])
+        assert slices[axis]["spacing"] == spacing
