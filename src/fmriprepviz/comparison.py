@@ -118,3 +118,15 @@ def compare_images(refs, masks, upsample=True, block_size=8192, temp_dir=None,
             vectors._mmap.close()
     return ComparisonResult(correlations, _rank_pairs(correlations), means, scales,
                             len(refs) * voxels * 4, perf_counter() - start, mask_mode, voxels)
+
+
+def rank_images(correlations):
+    """Mean distance to every other image, excluding self comparisons."""
+    count = len(correlations)
+    if count < 2:
+        raise ValueError("Image ranking requires at least two images.")
+    distances = 1. - correlations
+    means = (distances.sum(axis=1) - np.diag(distances)) / (count - 1)
+    order = sorted(range(count), key=lambda index: (-means[index], index))
+    return [dict(rank=rank, index=index, mean_distance=float(means[index]),
+                 comparisons=count - 1) for rank, index in enumerate(order, 1)]
