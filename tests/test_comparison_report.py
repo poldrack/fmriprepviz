@@ -32,6 +32,8 @@ def test_report_contains_ranked_pairs_safe_labels_assets_and_all_scores(
     assert "</script><script>alert(1)</script>" not in text
     payload = re.search(r'<script id="comparison-data" type="application/json">(.*?)</script>', text, re.S)
     data = json.loads(payload.group(1))
+    assert data["mask_mode"] == "cortex"
+    assert data["mask_voxels"] == 64
     assert len(data["pairs"]) == 2
     assert data["pair_count"] == 3
     assert len(data["distances"]) == 3
@@ -47,6 +49,7 @@ def test_report_contains_ranked_pairs_safe_labels_assets_and_all_scores(
     with tsv_path.open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert len(rows) == 3
+    assert all(row["comparison_mask"] == "cortex" for row in rows)
     assert [float(row["distance"]) for row in rows] == pytest.approx([2, 2, 0])
     assert rows[0]["image_a_path"] == str(refs[0].path)
     assert rows[0]["image_b_path"] == str(refs[1].path)

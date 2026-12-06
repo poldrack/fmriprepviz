@@ -376,12 +376,13 @@ def test_montages_reject_ambiguous_runs(derivatives, tmp_path, capsys):
     assert "ambiguous" in capsys.readouterr().err.lower()
 
 
-def test_comparison_outputs_are_opt_in_and_independent_of_movie_html(derivatives, tmp_path):
+@pytest.mark.parametrize("mask_mode", ["cortex", "full"])
+def test_comparison_outputs_are_opt_in_and_independent_of_movie_html(derivatives, tmp_path, mask_mode):
     import csv
     output = tmp_path / "pairs" / "qc.gif"
     result = main([
         str(derivatives), "--subject", "01", "--task", "rest", "--run", "1",
-        "--compare-pairs", "1", "--no-html", "-o", str(output),
+        "--compare-pairs", "1", "--comparison-mask", mask_mode, "--no-html", "-o", str(output),
     ])
     assert result == 0
     assert output.exists()
@@ -390,6 +391,8 @@ def test_comparison_outputs_are_opt_in_and_independent_of_movie_html(derivatives
     with output.with_name("qc_pairs.tsv").open() as stream:
         rows = list(csv.DictReader(stream, delimiter="\t"))
     assert len(rows) == 1
+    assert rows[0]["comparison_mask"] == mask_mode
+    assert build_parser().parse_args(["/derivs", "--subject", "01"]).comparison_mask == "cortex"
     assert build_parser().parse_args(["/derivs", "--subject", "01"]).compare_pairs is None
 
 

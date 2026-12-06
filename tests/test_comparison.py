@@ -120,3 +120,45 @@ def test_fractional_grid_uses_requested_interpolation(comparison, comparison_inp
     assert result.correlations[0, 1] == pytest.approx(
         np.corrcoef(a.ravel(), expected.ravel())[0, 1], abs=1e-7
     )
+
+
+@pytest.fixture
+def two_tissue_inputs(comparison_inputs):
+    a = np.arange(64, dtype=float) + 1
+    b = a.copy()
+    b[:32] = 1000 - a[:32]
+    refs, masks = comparison_inputs([a, b])
+    white = np.zeros((4, 4, 4), dtype=np.uint8)
+    white[:2] = 1
+    masks = SurfaceMasks(nib.Nifti1Image(white, np.eye(4)), masks.pial)
+    return refs, masks, a, b
+
+
+def test_cortical_default_ignores_white_interior_changes(comparison, two_tissue_inputs):
+    refs, masks, a, b = two_tissue_inputs
+    result = comparison.compare_images(refs, masks)
+    assert result.correlations[0, 1] == pytest.approx(1.)
+    assert result.means == pytest.approx([a[32:].mean(), b[32:].mean()])
+    assert result.scales == pytest.approx([a[32:].std(), b[32:].std()])
+    assert result.mask_mode == "cortex"
+    assert result.mask_voxels == 32
+    assert result.temporary_bytes == 2 * 32 * 4
+
+
+def test_full_mask_flag_restores_filled_volume_scores(comparison, two_tissue_inputs):
+    refs, masks, a, b = two_tissue_inputs
+    result = comparison.compare_images(refs, masks, mask_mode="full")
+    assert result.correlations[0, 1] == pytest.approx(np.corrcoef(a, b)[0, 1], abs=1e-7)
+    assert result.means == pytest.approx([a.mean(), b.mean()])
+    assert result.mask_mode == "full"
+    assert result.mask_voxels == 64
+
+
+def test_empty_cortex_and_unknown_mask_rejected(comparison, comparison_inputs):
+    refs, masks = comparison_inputs([np.arange(64), -np.arange(64)])
+    all_white = SurfaceMasks(masks.pial, masks.pial)
+    with pytest.raises(ValueError, match="cortex.*mask|cortical.*mask"):
+        comparison.compare_images(refs, all_white)
+    assert comparison.compare_images(refs, all_white, mask_mode="full").mask_voxels == 64
+    with pytest.raises(ValueError, match="mask"):
+        comparison.compare_images(refs, masks, mask_mode="unknown")

@@ -146,7 +146,8 @@ from fmriprepviz.ribbon import SurfaceMasks
 def comparison_inputs(tmp_path):
     shape = (4, 4, 4)
     mask = nib.Nifti1Image(np.ones(shape, dtype=np.uint8), np.eye(4))
-    masks = SurfaceMasks(mask, mask)
+    white = nib.Nifti1Image(np.zeros(shape, dtype=np.uint8), np.eye(4))
+    masks = SurfaceMasks(white, mask)
 
     def build(vectors):
         refs = []

@@ -92,7 +92,7 @@ def test_permuted_anisotropic_grid_keeps_images_masks_and_spacing_aligned(render
     mask = ((grid[0] > 0) & (grid[1] > 0) & (grid[2] > 0)).astype(np.uint8)
     image = nib.Nifti1Image(data, affine)
     mask_image = nib.Nifti1Image(mask, affine)
-    prepared = renderer.PairImages(image, image, image, {"x": [6.], "y": [0.], "z": [0.]})
+    prepared = renderer.PairImages(image, image, image, {"x": [6.], "y": [0.], "z": [0.]}, mask_image)
     slices = renderer._slice_arrays(prepared, SurfaceMasks(mask_image, mask_image))
     canonical = data.transpose(1, 0, 2)[::-1]
     canonical_mask = mask.transpose(1, 0, 2)[::-1] > 0
@@ -105,3 +105,29 @@ def test_permuted_anisotropic_grid_keeps_images_masks_and_spacing_aligned(render
         np.testing.assert_array_equal(slices[axis]["pial"], np.rot90(canonical_mask[tuple(selector)]))
         np.testing.assert_array_equal(slices[axis]["white"], slices[axis]["pial"])
         assert slices[axis]["spacing"] == spacing
+
+
+def test_cortical_difference_excludes_interior_and_uses_cortical_standardization(
+    renderer, comparison_inputs
+):
+    from fmriprepviz.ribbon import SurfaceMasks
+    a = np.arange(64, dtype=float) + 1
+    b = a.copy()
+    b[:32] = 1000 - a[:32]
+    b[48:52] = 0
+    refs, masks = comparison_inputs([a, b])
+    white = np.zeros((4, 4, 4), dtype=np.uint8)
+    white[:2] = 1
+    masks = SurfaceMasks(nib.Nifti1Image(white, np.eye(4)), masks.pial)
+    result = compare_images(refs, masks)
+    prepared = renderer.prepare_pair(refs, masks, result, result.pairs[0])
+    expected = ((b[32:] - b[32:].mean()) / b[32:].std()
+                - (a[32:] - a[32:].mean()) / a[32:].std())
+    diff = prepared.difference.get_fdata().ravel()
+    np.testing.assert_array_equal(diff[:32], 0)
+    np.testing.assert_allclose(diff[32:], expected, atol=1e-7)
+    assert np.mean(diff[32:] ** 2) == pytest.approx(2 * result.pairs[0].distance)
+    assert prepared.cuts["x"][0] >= 2
+    sections = renderer._slice_arrays(prepared, masks)
+    for section in sections:
+        assert not np.any(section["comparison"] & section["white"])
