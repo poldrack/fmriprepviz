@@ -16,6 +16,7 @@ from nilearn.image import reorder_img, resample_to_img
 from PIL import Image, ImageDraw, ImageFont
 from PIL.PngImagePlugin import PngInfo
 
+from fmriprepviz.outputs import output_paths
 from fmriprepviz.render import _prepare, _window
 
 ORIENTATIONS = {"x": "sagittal", "y": "coronal", "z": "axial"}
@@ -210,7 +211,7 @@ def write_montages(refs, masks, output, upsample=True):
     labels = _cell_labels(cells, sessions, runs)
     for mode, plane in planes.items():
         canvas, metadata = _compose(mode, plane, slices, sessions, runs, limits, labels)
-        path = output.with_name(f"{output.stem}_{ORIENTATIONS[mode]}.png")
+        path = output_paths(refs, output=output).montages[ORIENTATIONS[mode]]
         info = PngInfo()
         info.add_text("montage", json.dumps(metadata))
         canvas.save(path, pnginfo=info)

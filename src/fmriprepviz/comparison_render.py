@@ -55,8 +55,12 @@ def prepare_pair(refs, masks, result, pair, upsample=True):
         display = _prepare(nib.load(refs[index].path), masks.pial, upsample)
         values = (np.asarray(display.dataobj, dtype=float) - result.means[index]) / result.scales[index]
         images.append(nib.Nifti1Image(np.where(pial, values, 0.), masks.pial.affine))
-    values = np.where(inside, images[1].get_fdata() - images[0].get_fdata(), 0.)
-    difference = nib.Nifti1Image(values, masks.pial.affine)
+    # Match the interactive viewer: interpolate A/B onto the RAS display grid
+    # before applying the nearest-neighbour comparison mask.
+    target = reorder_img(masks.pial, resample="nearest", copy_header=True)
+    display_mask = np.asarray(_resample(mask, target, "nearest").dataobj) > 0
+    a, b = [np.asarray(_resample(img, target, "linear").dataobj) for img in images]
+    difference = nib.Nifti1Image(np.where(display_mask, b - a, 0.), target.affine)
     return PairImages(*images, difference, select_difference_cuts(difference, mask), mask)
 
 
@@ -140,13 +144,13 @@ def _collect_views(refs, masks, result, count, upsample):
     return views
 
 
-def render_comparisons(refs, masks, result, count, upsample=True):
+def render_comparisons(refs, masks, result, count, upsample=True, difference_limit=None):
     if count <= 0:
         raise ValueError("The comparison count must be positive.")
     collected = _collect_views(refs, masks, result, count, upsample)
     values = np.concatenate([np.abs(section["difference"][section["comparison"]])
                              for view in collected for section in view["slices"]])
-    limit = float(np.percentile(values, 98)) if values.size else 0.
+    limit = difference_limit if difference_limit is not None else (float(np.percentile(values, 98)) if values.size else 0.)
     limit = limit if limit > 1e-7 else 1.
     rendered = []
     for rank, view in enumerate(collected, 1):

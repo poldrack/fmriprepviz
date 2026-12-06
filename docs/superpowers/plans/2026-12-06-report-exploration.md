@@ -23,37 +23,41 @@
 ### Task 1: Naming, rankings, provenance
 Files: outputs.py, provenance.py, comparison.py; test_outputs.py, test_provenance.py, test_comparison.py.
 Interfaces: output_paths(refs, output=None, output_dir=None, movie_format=None, mask_mode='cortex', compare=False) -> OutputPaths; rank_images(correlations) -> sorted image records; comparison_records(refs,result) -> JSON-safe numeric analysis; write_run_record(path,refs,parameters,outputs,analysis,ribbon_path=None,argv=None).
-- [ ] Tests for shared entity order, omissions, overrides/conflicts, average rankings with ties/two images, JSON precision/fingerprints and absent comparisons.
-- [ ] Observe RED; commit tests.
-- [ ] Implement central names and strict JSON provenance with schema/version/input identities.
-- [ ] Run tests and commit implementation.
+- [x] Tests for shared entity order, omissions, overrides/conflicts, average rankings with ties/two images, JSON precision/fingerprints and absent comparisons.
+- [x] Observe RED; commit tests.
+- [x] Implement central names and strict JSON provenance with schema/version/input identities.
+- [x] Run tests and commit implementation.
 
 ### Task 2: Offline volume data and browser math
 Files: comparison_volumes.py, slice_math.js, tests/test_comparison_volumes.py, tests/test_slice_math.py.
 Interfaces: build_volume_bundle(refs,masks,result,count,upsample=True) -> dictionary with shape/affine/masks/unique compressed standardized volumes and full-mask difference limit.
-- [ ] Test gzip float32/uint8 round trips, selected-image uniqueness, crop affine, flipped/permuted anisotropic grids, full-mask display limit and clipping independence.
-- [ ] Test JS index/coordinate conversions and plane mapping via node subprocess where available.
-- [ ] Observe RED and commit tests; implement normalized volume packing and pure browser geometry helpers.
-- [ ] Verify tests pass.
+- [x] Test gzip float32/uint8 round trips, selected-image uniqueness, crop affine, flipped/permuted anisotropic grids, full-mask display limit and clipping independence.
+- [x] Test JS index/coordinate conversions and plane mapping via node subprocess where available.
+- [x] Observe RED and commit tests; implement normalized volume packing and pure browser geometry helpers.
+- [x] Verify tests pass.
 
 ### Task 3: Integrated report and linked viewer
 Files: comparison_report.py, comparison_render.py, comparison_template.html, comparison_viewer.js; report/render tests.
-- [ ] Test BIDS filenames, image TSV/rank equality, shared full-volume color limits, embedded offline assets and safe labels.
-- [ ] Observe RED and commit tests.
-- [ ] Add image ranking table and offline 3x3 canvas viewer. Sliders/clicks/wheel/keys update shared voxel position, with physical aspect and RAS coordinates; reset initial slices; preserve position on pair changes; A/B blink at current position.
-- [ ] Decode only active image pair with bounded cache; handle async changes and unsupported decompression with visible fallback.
-- [ ] Keep static overviews; expose report numerical metadata without embedded bytes for run JSON.
-- [ ] Run report tests and browser interaction checks.
+- [x] Test BIDS filenames, image TSV/rank equality, shared full-volume color limits, embedded offline assets and safe labels.
+- [x] Observe RED and commit tests.
+- [x] Add image ranking table and offline 3x3 canvas viewer. Sliders/clicks/wheel/keys update shared voxel position, with physical aspect and RAS coordinates; reset initial slices; preserve position on pair changes; A/B blink at current position.
+- [x] Decode only active image pair with bounded cache; handle async changes and unsupported decompression with visible fallback.
+- [x] Keep static overviews; expose report numerical metadata without embedded bytes for run JSON.
+- [x] Run report tests and browser interaction checks.
 
 ### Task 4: CLI and complete run records
 Files: cli.py, render.py, montage.py, README.md; CLI/montage/distribution tests.
-- [ ] Update expectations for approved automatic output naming; test output-dir/format conflicts and exact -o movie override, always-on JSON, no-comparison runs, movie/montage metadata and comparison ranks.
-- [ ] Observe RED and commit tests.
-- [ ] Centralize output paths, retain source args, collect frame windows during rendering, montage metadata from generated PNGs, attach comparison data and emit JSON after success.
-- [ ] Document new commands and artifact names.
-- [ ] Run full suite, build wheel and verify assets.
-- [ ] Independent final review; regression-fix material findings.
+- [x] Update expectations for approved automatic output naming; test output-dir/format conflicts and exact -o movie override, always-on JSON, no-comparison runs, movie/montage metadata and comparison ranks.
+- [x] Observe RED and commit tests.
+- [x] Centralize output paths, retain source args, collect frame windows during rendering, montage metadata from generated PNGs, attach comparison data and emit JSON after success.
+- [x] Document new commands and artifact names.
+- [x] Run full suite, build wheel and verify assets.
+- [x] Independent final review; regression-fix material findings.
 - [ ] Generate subject 07 outputs with new names in /Volumes/extdata1/NSD/qc, validate JSON/report/TSV agreement, inspect offline viewer, record runtime and HTML size.
 
 ## Execution record
 - User approved full design and selected offline viewer for top-ranked pairs.
+
+- Naming/provenance, volume geometry, report integration and CLI tests all followed RED and test commits before implementation.
+- Independent review found stale canvases during decoding, hidden overview blink, and inconsistent oblique-grid masking. All addressed; regression tests added for stale panels and oblique B-minus-A consistency.
+- Full suite: 151 passed, 2 skipped. Wheel contains HTML and both JavaScript assets. Synthetic offline browser loaded 9 canvases and correct rank rows; sliders and keyboard update linked coordinates.

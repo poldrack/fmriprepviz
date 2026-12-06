@@ -40,10 +40,13 @@ class NoMaskOverlapError(RuntimeError):
     """The pial mask shares no voxels with the BOLD reference's display grid."""
 
 
-def render_frame(boldref_img, masks, cuts, label: str, upsample: bool = True) -> bytes:
+def render_frame(boldref_img, masks, cuts, label: str, upsample: bool = True, metadata=None) -> bytes:
     """Draw one frame and return it as PNG bytes."""
     display_img = _prepare(boldref_img, masks.pial, upsample)
     vmin, vmax = _window(display_img, masks.pial)
+    if metadata is not None:
+        metadata.update(label=label, cuts=cuts, intensity_limits=[vmin, vmax],
+                        shape=list(display_img.shape), affine=display_img.affine.tolist())
     nrows, ncols = _grid_shape(cuts)
     figsize = SINGLE_CUT_FIGSIZE if _is_single_cut(cuts) else FIGSIZE
     figure, axes = plt.subplots(

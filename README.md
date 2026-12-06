@@ -107,7 +107,7 @@ it tried, so you can see what it expected.
 uv run fmriprepviz /path/to/fmriprep --subject 01 -o qc.gif
 ```
 
-This writes `qc.gif` and a self-contained `qc.html` viewer with a frame slider,
+This writes `qc.gif` and a self-contained BIDS-named HTML viewer with a frame slider,
 prev/next buttons, play/pause and arrow-key stepping.
 
 Useful options:
@@ -122,6 +122,8 @@ Useful options:
 | `--display-mode z` | orientations to show, letters from `x`, `y`, `z` |
 | `--cut-coords -20 0 20` | explicit cuts in mm; needs a single `--display-mode` |
 | `--fps 2` | playback speed |
+| `--output-dir PATH` | directory for automatically named outputs |
+| `--movie-format mp4` | MP4 instead of the default GIF |
 | `--no-html` | skip the viewer |
 | `--no-upsample` | nearest-neighbour (blocky) resampling instead of linear; the display grid stays pinned either way |
 
@@ -136,8 +138,8 @@ uv run fmriprepviz /path/to/fmriprep --subject 07 --task nsdcore \
   --montages -o qc.gif
 ```
 
-Alongside the movie and viewer, this writes `qc_sagittal.png`,
-`qc_coronal.png`, and `qc_axial.png`. Sessions are rows and runs are columns,
+Alongside the movie and viewer, this writes `sub-07_task-nsdcore_space-T1w_desc-sagittal_montage.png`,
+and matching coronal and axial PNGs. Sessions are rows and runs are columns,
 naturally sorted; absent runs are marked `missing`. Each tile also includes a
 small subject/session/run label so it remains identifiable when zoomed in. Each cell must contain
 one image: use the existing filters to select a task if tasks share run
@@ -168,7 +170,9 @@ most different:
 uv run fmriprepviz /path/to/fmriprep --subject 07 --compare-pairs 5 -o qc.gif
 ```
 
-This also writes `qc_comparisons.html` and `qc_pairs.tsv`. The self-contained
+This also writes `sub-07_space-T1w_desc-cortexComparison_report.html`,
+`sub-07_space-T1w_desc-cortexPairwise_scores.tsv`, and
+`sub-07_space-T1w_desc-cortexImages_scores.tsv` (plus any shared input entities). The self-contained
 report includes an all-pair heatmap, ranked pair selector, A/B blink control,
 and aligned A / B / signed-difference panels. The TSV contains every unordered
 pair, full identifiers, source paths, correlations, and distances. Existing
@@ -199,11 +203,44 @@ produce a clear error rather than an undefined score.
 Each orientation shows the slice with the largest summed squared standardized
 difference; ties favor the center of the brain. A/B share a −2 to +2 SD window.
 Difference maps show B minus A, with a symmetric color window shared across
-the selected pairs, based on the 98th percentile of absolute displayed
-differences. Display clipping does not change scores. A high score identifies
+the selected pairs, based on the 98th percentile of absolute differences
+throughout their full selected 3D masks. Display clipping does not change scores. A high score identifies
 pattern changes, not their cause; repeat appearances of an outlying run are
 retained. Temporary vectors are stored on disk and removed after scoring;
 working memory is bounded by voxel blocks rather than all full volumes.
+
+## Output names and reproducibility
+
+Omit `-o` to use automatic BIDS-like names. `--output-dir PATH` selects the
+output directory (default: current directory); `--movie-format mp4` selects MP4.
+Names contain only BIDS entities shared by every selected input, followed by
+`space-T1w`, a `desc-` label, and the artifact suffix. These are QC names, not
+an assertion of a standardized BIDS derivative schema. `-o` still overrides the
+exact movie path; companion files retain automatic names in its parent directory.
+Conflicting explicit directory or format options are rejected. Older outputs
+are left in place.
+
+Every run saves a `*_desc-registrationQC_metrics.json`, or
+`*_desc-cortexQC_metrics.json` when comparing (use `fullQC` for the full mask).
+This records requested and effective parameters, source hashes and geometry,
+software versions, frame windows and cuts, montage layouts, and output paths.
+Comparison records include the complete distance matrix, pair rankings, image
+rankings, normalization parameters, and viewer geometry without image payloads.
+
+The comparison report lists images by their **mean 1 − r against every other
+selected image**, excluding self-comparisons. The image TSV exports this table.
+
+The offline report embeds full-resolution volumes for the top-ranked pairs.
+Click any sagittal, coronal, or axial slice to move linked crosshairs; use the
+sliders, mouse wheel, or arrow keys to step through the brain. Coordinates stay
+fixed when switching pairs. Reset returns to the automatically selected
+informative slices. A/B blink uses the current coordinates. The signed B − A
+map uses the same fixed scale throughout the brain. Only outer empty padding
+is cropped; the data are not downsampled. The viewer needs a browser supporting
+`DecompressionStream`; the static informative-slice overview remains available
+otherwise. No server, CDN, or network connection is required. More top pairs
+can increase report size substantially; decoded volumes are limited to the
+active pair.
 
 ## Scope
 

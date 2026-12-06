@@ -4,6 +4,7 @@ import gzip
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from matplotlib import colormaps
 import nibabel as nib
 import numpy as np
 from nilearn.image import reorder_img
@@ -80,6 +81,7 @@ def build_volume_bundle(refs, masks, result, count, upsample=True):
             limit = _difference_window(vectors, pairs, selected, directory)
         finally:
             vectors._mmap.close()
-    return dict(grid=grid, masks={key: pack_array(value, "u1") for key, value in arrays.items()},
+    palette = (colormaps["RdBu_r"](np.linspace(0, 1, 256))[:, :3] * 255).round().astype(int).tolist()
+    return dict(difference_palette=palette, grid=grid, masks={key: pack_array(value, "u1") for key, value in arrays.items()},
                 volumes=volumes, difference_limit=limit,
                 temporary_bytes=(len(selected) + len(pairs)) * result.mask_voxels * 4)

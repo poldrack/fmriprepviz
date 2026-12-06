@@ -19,6 +19,15 @@ figure { margin: 12px 0; } img { width: 100%; height: auto; }
 #hover-label { min-height: 3.3em; overflow-wrap: anywhere; }
 #pair-label { overflow-wrap: anywhere; }
 summary { cursor: pointer; padding: 10px 0; } [hidden] { display: none !important; }
+.slice-row, #slice-sliders { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.slice-row canvas { width: 100%; background: black; display: block; cursor: crosshair; }
+.slice-row canvas:focus { outline: 2px solid #44eeaa; }
+.slice-row figcaption { font-size: 12px; margin-bottom: 4px; }
+#slice-sliders label { display: grid; gap: 6px; font-size: 12px; }
+#slice-sliders input { width: 100%; margin: 0; }
+.table-scroll { max-height: 340px; overflow: auto; }
+table { border-collapse: collapse; width: 100%; } th,td { text-align: left; padding: 8px; border-bottom: 1px solid #444; }
+th { position: sticky; top: 0; background: #222; } .numeric { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
@@ -33,20 +42,27 @@ White lines separate sessions; the outline marks the selected ranked pair.</p>
 <canvas id="heatmap" width="720" height="720" role="img" aria-label="All-pair spatial correlation distance heatmap"></canvas>
 <div class="gradient"></div><div class="legend"><span>0 · most similar</span><span id="legend-max"></span></div>
 <p id="hover-label" aria-live="polite">Hover over the heatmap to inspect a pair. All scores are also in the companion TSV.</p>
+<h2>Images with the highest average difference</h2>
+<p class="muted">Mean 1 − r against every other selected image, excluding self-comparison. This ranks average dissimilarity, not image quality.</p>
+<div class="table-scroll"><table id="image-ranking"><thead><tr><th>Rank</th><th>Image</th><th>Mean 1 − r</th><th>Other images</th></tr></thead><tbody></tbody></table></div>
 <h2>Most different pairs</h2>
 <div class="controls">
 <button id="previous" type="button">Previous pair</button>
 <select id="pair-select" aria-label="Ranked image pair"></select>
 <button id="next" type="button">Next pair</button>
-<button id="blink" type="button" aria-pressed="false">Blink A/B</button>
+<button id="blink" type="button" aria-pressed="false">Blink overview A/B</button>
 </div>
 <p id="pair-label"></p>
+<h2>Explore the whole brain</h2>
+<div class="controls"><button id="reset-slices" type="button">Reset to informative slices</button><button id="slice-blink" type="button">Blink current A/B</button></div>
+<p id="slice-status" role="status"></p><p id="slice-coordinates"></p>
+<div id="slice-sliders"></div><div id="slice-viewer" aria-busy="true"></div>
+<details id="static-overview"><summary>Automatic informative-slice overview</summary>
 <figure><img id="overview" alt="Image A, image B and signed B minus A differences, in three orientations">
 <img id="blink-frame" hidden alt="Alternating image A and image B at identical cuts and contrast">
-<figcaption id="blink-label" hidden></figcaption></figure>
-<p class="muted">Each orientation shows the slice with the largest summed squared standardized
-difference inside the selected comparison mask. Coordinates are printed on the panels. These selected slices explain
-the ranking but do not show the entire volume. A/B use the same −2 to +2 standard-deviation window.
+<figcaption id="blink-label" hidden></figcaption></figure></details>
+<p class="muted">The automatic overview starts at the slice with the largest summed squared standardized
+difference inside the selected comparison mask. Coordinates are printed on the panels. Use the linked viewer above to explore the entire brain; pair switching preserves the explored coordinate. A/B use the same −2 to +2 standard-deviation window.
 Red contours mark the white and pial masks; difference-panel contours are gray.
 A/B retain anatomical context, but difference colors are restricted to the selected comparison mask.</p>
 <p id="difference-note" class="muted"></p>
@@ -62,6 +78,10 @@ Constant or nonfinite masked inputs are rejected. Repeated appearances of an out
 are retained in the top pairs. Display-only percentile clipping can hide extreme amplitudes.</p></details>
 <script id="comparison-data" type="application/json">__COMPARISON_DATA__</script>
 <script>
+__SLICE_MATH__
+__SLICE_VIEWER__
+</script>
+<script>
 "use strict";
 const data = JSON.parse(document.getElementById("comparison-data").textContent);
 const select = document.getElementById("pair-select");
@@ -73,6 +93,15 @@ const blinkLabel = document.getElementById("blink-label");
 const blinkButton = document.getElementById("blink");
 let index = 0, timer = null, phase = 0;
 const n = data.labels.length;
+const sliceViewer = createFmriprepViewer(data.viewer, data.difference_limit);
+const rankingBody = document.querySelector("#image-ranking tbody");
+for (const row of data.image_rankings) {
+    const tr = document.createElement("tr");
+    for (const value of [row.rank, data.labels[row.index], row.mean_distance.toFixed(6), row.comparisons]) {
+        const td = document.createElement("td"); td.textContent = value; tr.append(td);
+    }
+    rankingBody.append(tr);
+}
 const maskName = data.mask_mode === "cortex"
     ? "the fixed cortical ribbon (ribbon.mgz labels 3 and 42)"
     : "the full filled pial mask (ribbon.mgz labels 2, 3, 41 and 42; includes interior tissue and CSF)";
@@ -80,7 +109,7 @@ document.getElementById("mask-description").textContent = `${maskName}, ${data.m
 const maximum = Math.max(0.000001, ...data.distances.map(row => Math.max(...row)));
 document.getElementById("summary").textContent = `${n} images · ${data.pair_count.toLocaleString()} unique pairs · showing the top ${data.pairs.length}`;
 document.getElementById("legend-max").textContent = `${maximum.toFixed(4)} · most different in this dataset`;
-document.getElementById("difference-note").textContent = `Difference colors share one symmetric window across the displayed pairs: ±${data.difference_limit.toFixed(3)} SD units, based on the 98th percentile of absolute displayed differences (values beyond this are clipped for display).`;
+document.getElementById("difference-note").textContent = `Difference colors share one symmetric window across the displayed pairs: ±${data.difference_limit.toFixed(3)} SD units, based on the 98th percentile of absolute differences within the full selected mask of the top pairs (values beyond this are clipped for display).`;
 document.getElementById("resources").textContent = `Scoring: ${data.scoring_seconds.toFixed(1)} s. Rendering: ${data.rendering_seconds.toFixed(1)} s. Temporary vector storage: ${(data.temporary_bytes / 1048576).toFixed(1)} MiB; removed after scoring.`;
 for (const pair of data.pairs) {
     const option = document.createElement("option");
@@ -115,6 +144,7 @@ function showPair(value) {
     const pair = data.pairs[index]; overview.src = pair.overview;
     document.getElementById("pair-label").textContent = `#${pair.rank} · r = ${pair.correlation.toFixed(6)} · 1 − r = ${pair.distance.toFixed(6)} | A: ${data.labels[pair.left]} | B: ${data.labels[pair.right]}`;
     drawHeatmap();
+    sliceViewer.selectPair(pair);
 }
 function blinkStep() {
     const pair = data.pairs[index]; const isA = phase % 2 === 0;
@@ -124,6 +154,7 @@ function blinkStep() {
 }
 blinkButton.addEventListener("click", () => {
     if (timer !== null) { stopBlink(); return; }
+    document.getElementById("static-overview").open = true;
     overview.hidden = true; blinkFrame.hidden = false; blinkLabel.hidden = false;
     phase = 0; blinkStep(); timer = setInterval(blinkStep, 600);
     blinkButton.textContent = "Stop blinking"; blinkButton.setAttribute("aria-pressed", "true");
