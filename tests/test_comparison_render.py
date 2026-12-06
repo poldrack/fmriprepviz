@@ -131,3 +131,11 @@ def test_cortical_difference_excludes_interior_and_uses_cortical_standardization
     sections = renderer._slice_arrays(prepared, masks)
     for section in sections:
         assert not np.any(section["comparison"] & section["white"])
+
+
+def test_rendered_difference_window_can_match_full_volume_viewer(renderer, comparison_inputs):
+    refs, masks = comparison_inputs([np.arange(64), -np.arange(64)])
+    result = compare_images(refs, masks)
+    views, limit = renderer.render_comparisons(refs,masks,result,1,difference_limit=3.25)
+    assert limit == 3.25
+    assert views[0]["difference_limits"] == [-3.25,3.25]
