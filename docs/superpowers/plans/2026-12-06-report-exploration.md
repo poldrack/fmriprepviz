@@ -53,7 +53,7 @@ Files: cli.py, render.py, montage.py, README.md; CLI/montage/distribution tests.
 - [x] Document new commands and artifact names.
 - [x] Run full suite, build wheel and verify assets.
 - [x] Independent final review; regression-fix material findings.
-- [ ] Generate subject 07 outputs with new names in /Volumes/extdata1/NSD/qc, validate JSON/report/TSV agreement, inspect offline viewer, record runtime and HTML size.
+- [x] Generate subject 07 outputs with new names in /Volumes/extdata1/NSD/qc, validate JSON/report/TSV agreement, inspect offline viewer, record runtime and HTML size.
 
 ## Execution record
 - User approved full design and selected offline viewer for top-ranked pairs.
@@ -61,3 +61,8 @@ Files: cli.py, render.py, montage.py, README.md; CLI/montage/distribution tests.
 - Naming/provenance, volume geometry, report integration and CLI tests all followed RED and test commits before implementation.
 - Independent review found stale canvases during decoding, hidden overview blink, and inconsistent oblique-grid masking. All addressed; regression tests added for stale panels and oblique B-minus-A consistency.
 - Full suite: 151 passed, 2 skipped. Wheel contains HTML and both JavaScript assets. Synthetic offline browser loaded 9 canvases and correct rank rows; sliders and keyboard update linked coordinates.
+
+- Installed-wheel uvx smoke run generated movie, report, TSVs and JSON successfully. Browser tests additionally verified click/reset, decode failure hides stale panels, recovery, overview blink opening, and unsupported decompression fallback.
+- Subject 07 regenerated successfully: 240 images, 28,680 pairs, 427,647 cortical voxels; scoring 70.3 s; generation before provenance 483.4 s. Offline report 33.85 MiB; JSON 7.30 MiB. All image/pair TSV values agree with JSON; HTML ranks and full matrix agree; all 240 movie windows match all three montages. Highest mean distance: ses-nsd12/run-01, 0.11715295433416159.
+- Automatic approval review blocked sending the real embedded neuroimaging report to the external browser connector. No real-data browser inspection was attempted after that rejection; synthetic browser validation and local real-data numerical checks completed instead.
+- Independent follow-up review verified all fixes and found no remaining material issue.
