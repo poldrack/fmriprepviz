@@ -16,7 +16,12 @@ from nilearn.image.resampling import BoundingBoxError
 from fmriprepviz.comparison import compare_images
 from fmriprepviz.comparison_report import write_comparison_report
 from fmriprepviz.cuts import DEFAULT_N_CUTS, select_cuts
-from fmriprepviz.discovery import NoBoldRefsError, find_boldrefs
+from fmriprepviz.discovery import (
+    DEFAULT_ORDER,
+    SORT_ENTITIES_BY_ORDER,
+    NoBoldRefsError,
+    find_boldrefs,
+)
 from fmriprepviz.montage import montage_grid, write_montages
 from fmriprepviz.movie import DEFAULT_FPS, FFmpegNotFoundError, write_movie
 from fmriprepviz.render import NO_OVERLAP_MESSAGE, NoMaskOverlapError, render_frame
@@ -46,6 +51,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ses", nargs="+", help="restrict to these session labels")
     parser.add_argument("--task", nargs="+", help="restrict to these task labels")
     parser.add_argument("--run", nargs="+", help="restrict to these run labels")
+    parser.add_argument(
+        "--order", choices=tuple(SORT_ENTITIES_BY_ORDER), default=DEFAULT_ORDER,
+        help=(
+            "frame order: session first, or task/acquisition/run then session "
+            "for comparing matching runs across sessions (default: session)"
+        ),
+    )
     parser.add_argument(
         "-o", "--output", type=Path, default=None,
         help="exact movie path override; companions retain automatic BIDS-like names",
@@ -124,7 +136,8 @@ def _run(args, argv=None) -> int:
     if args.compare_pairs is not None and args.compare_pairs <= 0:
         raise ValueError("--compare-pairs must be positive.")
     refs = find_boldrefs(
-        args.derivatives, args.subject, ses=args.ses, task=args.task, run=args.run
+        args.derivatives, args.subject, ses=args.ses, task=args.task, run=args.run,
+        order=args.order,
     )
     if args.compare_pairs is not None and len(refs) < 2:
         raise ValueError("Pair comparison requires at least two BOLD references.")
