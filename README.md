@@ -104,6 +104,38 @@ Useful options:
 
 `-o qc.mp4` produces MP4 instead of GIF.
 
+## Session-by-run montages
+
+Add `--montages` to generate three PNGs from the original BOLD references:
+
+```bash
+uv run fmriprepviz /path/to/fmriprep --subject 07 --task nsdcore \
+  --montages -o qc.gif
+```
+
+Alongside the movie and viewer, this writes `qc_sagittal.png`,
+`qc_coronal.png`, and `qc_axial.png`. Sessions are rows and runs are columns,
+naturally sorted; absent runs are marked `missing`. Each cell must contain
+one image: use the existing filters to select a task if tasks share run
+numbers. Multiple acquisitions or echoes within a cell are rejected.
+
+Montages always show one central anatomical slice per orientation, independent
+of the movie's `--n-cuts`, `--display-mode`, and `--cut-coords`. Red contours
+show the white and pial boundaries. All cells share the anatomical grid,
+physical scale, and a tight crop around the pial mask with one voxel of
+padding. Tissue outside that crop is omitted. Coronal and axial views show
+left on the left; sagittal views show posterior on the left.
+
+**There is no per-image intensity normalization.** All three montages use
+one linear grayscale mapping from the finite minimum to maximum across the
+cropped, displayed slices in the selected inputs. The common limits are
+printed in each image and stored with the cell layout in PNG metadata.
+Thus source brightness differences remain visible; extreme values can reduce
+contrast. Changing the selected inputs can change the common limits.
+`--no-upsample` selects nearest-neighbour spatial resampling rather than
+linear interpolation. The movie and HTML retain their existing independent
+per-frame intensity scaling.
+
 ## Scope
 
 Only `space-T1w` boldrefs are supported. FreeSurfer surfaces exist solely in

@@ -12,6 +12,7 @@ from nilearn.image.resampling import BoundingBoxError
 
 from fmriprepviz.cuts import DEFAULT_N_CUTS, select_cuts
 from fmriprepviz.discovery import NoBoldRefsError, find_boldrefs
+from fmriprepviz.montage import montage_grid, write_montages
 from fmriprepviz.movie import DEFAULT_FPS, FFmpegNotFoundError, write_movie
 from fmriprepviz.render import NO_OVERLAP_MESSAGE, NoMaskOverlapError, render_frame
 from fmriprepviz.ribbon import (
@@ -63,6 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="FreeSurfer subject directory containing mri/ribbon.mgz",
     )
     parser.add_argument(
+        "--montages", action="store_true",
+        help="also write three session-by-run PNG montages with a shared intensity scale",
+    )
+    parser.add_argument(
         "--no-html", action="store_true", help="skip the HTML viewer"
     )
     parser.add_argument(
@@ -102,6 +107,8 @@ def _run(args) -> int:
     refs = find_boldrefs(
         args.derivatives, args.subject, ses=args.ses, task=args.task, run=args.run
     )
+    if args.montages:
+        montage_grid(refs)
     if len(refs) == 1:
         print(
             "warning: only one frame was found, so the movie cannot show "
@@ -126,6 +133,9 @@ def _run(args) -> int:
             title=f"fmriprepviz sub-{args.subject}",
         )
         print(f"wrote {html_path}", file=sys.stderr)
+    if args.montages:
+        for path in write_montages(refs, masks, args.output, upsample=not args.no_upsample):
+            print(f"wrote {path}", file=sys.stderr)
     return 0
 
 

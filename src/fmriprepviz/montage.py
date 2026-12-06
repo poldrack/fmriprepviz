@@ -1,0 +1,197 @@
+"""Compact session-by-run montages with a single source-intensity mapping."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import nibabel as nib
+import numpy as np
+from nilearn.image import reorder_img, resample_to_img
+from PIL import Image, ImageDraw, ImageFont
+from PIL.PngImagePlugin import PngInfo
+
+ORIENTATIONS = {"x": "sagittal", "y": "coronal", "z": "axial"}
+PIXELS_PER_MM = 2
+GAP = 2
+
+
+@dataclass(frozen=True)
+class SlicePlane:
+    selector: tuple
+    white: np.ndarray
+    pial: np.ndarray
+    spacing: tuple[float, float]
+    coordinate: float
+
+    def extract(self, data):
+        return np.rot90(data[self.selector])
+
+
+def _natural(value):
+    return tuple((0, int(s)) if s.isdigit() else (1, s)
+                 for s in re.split(r"(\d+)", value))
+
+
+def montage_grid(refs):
+    """Validate a unique image per cell before rendering or writing anything."""
+    if not refs:
+        raise ValueError("No BOLD references for montages.")
+    cells = {}
+    for ref in refs:
+        key = (ref.entities.get("ses", "none"), ref.entities.get("run", "none"))
+        if key in cells:
+            raise ValueError(
+                f"Ambiguous montage cell ses-{key[0]} run-{key[1]}: "
+                f"{cells[key].label!r} and {ref.label!r}. "
+                "Use --task/--ses/--run to select unique cells; "
+                "multiple acquisitions or echoes per cell are not supported."
+            )
+        cells[key] = ref
+    sessions = sorted({key[0] for key in cells}, key=_natural)
+    runs = sorted({key[1] for key in cells}, key=_natural)
+    return sessions, runs, cells
+
+
+def _resample(img, target, interpolation):
+    return resample_to_img(img, target, interpolation=interpolation,
+                           force_resample=True, copy_header=True)
+
+
+def _planes(masks):
+    # Axis-aligned RAS coordinates also handle FreeSurfer's native voxel order.
+    target = reorder_img(masks.pial, resample="nearest", copy_header=True)
+    pial = np.asarray(target.dataobj) > 0
+    white = np.asarray(_resample(masks.white, target, "nearest").dataobj) > 0
+    occupied = np.argwhere(pial)
+    if not occupied.size:
+        raise ValueError("No anatomy in the pial mask for montage cropping.")
+    center = np.rint((occupied.min(axis=0) + occupied.max(axis=0)) / 2).astype(int)
+    planes = {}
+    for axis, mode in enumerate(ORIENTATIONS):
+        selector = [slice(None)] * 3
+        selector[axis] = int(center[axis])
+        section = pial[tuple(selector)]
+        positions = np.argwhere(section)
+        if not positions.size:
+            raise ValueError(f"No anatomy at the central {mode} slice.")
+        remaining = [i for i in range(3) if i != axis]
+        for j, dimension in enumerate(remaining):
+            low = max(0, int(positions[:, j].min()) - 1)
+            high = min(pial.shape[dimension], int(positions[:, j].max()) + 2)
+            selector[dimension] = slice(low, high)
+        selector = tuple(selector)
+        spacing = tuple(float(target.header.get_zooms()[i]) for i in remaining)
+        coordinate = float(nib.affines.apply_affine(target.affine, center)[axis])
+        planes[mode] = SlicePlane(selector, np.rot90(white[selector]),
+                                  np.rot90(pial[selector]), spacing, coordinate)
+    return target, planes
+
+
+def _collect_slices(cells, target, planes, upsample):
+    slices = {}
+    low, high = np.inf, -np.inf
+    for key, ref in cells.items():
+        img = _resample(nib.load(ref.path), target, "linear" if upsample else "nearest")
+        data = np.asarray(img.dataobj)
+        slices[key] = {}
+        for mode, plane in planes.items():
+            section = plane.extract(data).copy()
+            finite = section[np.isfinite(section)]
+            if finite.size:
+                low, high = min(low, float(finite.min())), max(high, float(finite.max()))
+            slices[key][mode] = section
+    if not np.isfinite(low):
+        raise ValueError("No finite intensities in the montage slices.")
+    # A constant volume still has a well-defined, non-dividing-by-zero display.
+    if low == high:
+        low, high = (0., high) if high > 0 else (low, low + 1.)
+    return slices, (low, high)
+
+
+def _tile(section, plane, limits):
+    height, width = section.shape
+    sx, sy = plane.spacing
+    size = (max(1, round(width * sx * PIXELS_PER_MM)),
+            max(1, round(height * sy * PIXELS_PER_MM)))
+    figure = plt.figure(figsize=(size[0] / 100, size[1] / 100), dpi=100,
+                         facecolor="black")
+    try:
+        axis = figure.add_axes([0, 0, 1, 1])
+        axis.imshow(np.ma.masked_invalid(section), cmap="gray", origin="upper",
+                    vmin=limits[0], vmax=limits[1], interpolation="nearest", aspect="auto")
+        for mask in (plane.white, plane.pial):
+            if mask.any() and not mask.all():
+                axis.contour(mask, levels=[.5], colors="red", linewidths=.6)
+        axis.set_xlim(-.5, width - .5)
+        axis.set_ylim(height - .5, -.5)
+        axis.set_axis_off()
+        figure.canvas.draw()
+        return Image.fromarray(np.asarray(figure.canvas.buffer_rgba())[..., :3].copy())
+    finally:
+        plt.close(figure)
+
+
+def _compose(mode, plane, slices, sessions, runs, limits):
+    tiles = {key: _tile(value[mode], plane, limits) for key, value in slices.items()}
+    width, height = next(iter(tiles.values())).size
+    font = ImageFont.load_default(size=14)
+    row_width = max(round(font.getlength(f"ses-{s}")) for s in sessions) + 8
+    column_width = max(width, max(round(font.getlength(f"run-{r}")) for r in runs) + 8)
+    header = 50
+    title = (f"{ORIENTATIONS[mode]}  {mode}={plane.coordinate:g} mm | "
+             f"shared intensity: {limits[0]:.6g} to {limits[1]:.6g} | "
+             + ("P left / A right" if mode == "x" else "L left / R right"))
+    canvas = Image.new("RGB", (max(row_width + len(runs) * (column_width + GAP),
+                                    round(font.getlength(title)) + 8),
+                               header + len(sessions) * (height + GAP)), "black")
+    draw = ImageDraw.Draw(canvas)
+    draw.text((4, 2), title, fill="white", font=font)
+    boxes, missing = {}, []
+    for col, run in enumerate(runs):
+        draw.text((row_width + col * (column_width + GAP), 28), f"run-{run}", font=font)
+    for row, ses in enumerate(sessions):
+        y = header + row * (height + GAP)
+        draw.text((4, y + height // 2), f"ses-{ses}", font=font, anchor="lm")
+        for col, run in enumerate(runs):
+            x = row_width + col * (column_width + GAP) + (column_width - width) // 2
+            key = f"{ses}/{run}"
+            boxes[key] = [x, y, x + width, y + height]
+            if (ses, run) in tiles:
+                canvas.paste(tiles[ses, run], (x, y))
+            else:
+                missing.append(key)
+                draw.text((x + width // 2, y + height // 2), "missing", font=font,
+                          fill="gray", anchor="mm")
+    metadata = dict(sessions=sessions, runs=runs, cells=boxes, missing=missing,
+                    intensity_limits=limits, orientation=ORIENTATIONS[mode],
+                    coordinate_mm=plane.coordinate)
+    return canvas, metadata
+
+
+def write_montages(refs, masks, output, upsample=True):
+    """Write three PNGs next to output; retain one scale across all cells.
+
+    Cropping uses a shared pial bounding box with one voxel of padding per
+    slice. Brain-external tissue is intentionally excluded. Only 2D slices
+    are retained between volumes, keeping memory independent of volume count.
+    """
+    sessions, runs, cells = montage_grid(refs)
+    target, planes = _planes(masks)
+    slices, limits = _collect_slices(cells, target, planes, upsample)
+    output = Path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for mode, plane in planes.items():
+        canvas, metadata = _compose(mode, plane, slices, sessions, runs, limits)
+        path = output.with_name(f"{output.stem}_{ORIENTATIONS[mode]}.png")
+        info = PngInfo()
+        info.add_text("montage", json.dumps(metadata))
+        canvas.save(path, pnginfo=info)
+        paths.append(path)
+    return paths
