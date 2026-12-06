@@ -1,0 +1,122 @@
+"""Full-volume spatial correlation, independently checked with small arrays."""
+import importlib
+
+import nibabel as nib
+import numpy as np
+import pytest
+
+from fmriprepviz.discovery import BoldRef
+from fmriprepviz.ribbon import SurfaceMasks
+
+
+@pytest.fixture
+def comparison():
+    assert importlib.util.find_spec("fmriprepviz.comparison"), "comparison feature missing"
+    return importlib.import_module("fmriprepviz.comparison")
+
+
+@pytest.fixture
+def comparison_inputs(tmp_path):
+    shape = (4, 4, 4)
+    mask = nib.Nifti1Image(np.ones(shape, dtype=np.uint8), np.eye(4))
+    masks = SurfaceMasks(mask, mask)
+
+    def build(vectors):
+        refs = []
+        for index, values in enumerate(vectors):
+            path = tmp_path / f"sub-01_ses-01_run-{index + 1}_boldref.nii.gz"
+            data = np.asarray(values, dtype=np.float32).reshape(shape)
+            nib.Nifti1Image(data, np.eye(4)).to_filename(path)
+            refs.append(BoldRef(path, {"sub": "01", "ses": "01", "run": str(index + 1)}))
+        return refs, masks
+
+    return build
+
+
+def test_analytical_correlations_and_unique_ranked_pairs(comparison, comparison_inputs):
+    a = np.tile([-1., 1.], 32)
+    b = np.tile([-1., -1., 1., 1.], 16)
+    refs, masks = comparison_inputs([a, 7 * a + 100, b, -a])
+    result = comparison.compare_images(refs, masks, block_size=7)
+    expected = [[1, 1, 0, -1], [1, 1, 0, -1], [0, 0, 1, 0], [-1, -1, 0, 1]]
+    np.testing.assert_allclose(result.correlations, expected, atol=1e-7)
+    assert [(p.left, p.right) for p in result.pairs] == [
+        (0, 3), (1, 3), (0, 2), (1, 2), (2, 3), (0, 1)
+    ]
+    assert [p.distance for p in result.pairs] == pytest.approx([2, 2, 1, 1, 1, 0])
+    assert result.temporary_bytes == 4 * 64 * 4
+
+
+@pytest.mark.parametrize("block_size", [1, 13, 1000])
+def test_block_scores_match_independent_reference(comparison, comparison_inputs, block_size):
+    rng = np.random.default_rng(17)
+    vectors = rng.normal(size=(5, 64)).astype(np.float32)
+    refs, masks = comparison_inputs(vectors)
+    result = comparison.compare_images(refs, masks, block_size=block_size)
+    np.testing.assert_allclose(result.correlations, np.corrcoef(vectors), atol=1e-7)
+    np.testing.assert_allclose(result.means, vectors.mean(axis=1, dtype=np.float64))
+    np.testing.assert_allclose(result.scales, vectors.std(axis=1, dtype=np.float64))
+
+
+def test_dropout_and_displacement_change_spatial_scores(comparison, comparison_inputs):
+    a = np.arange(64, dtype=float).reshape(4, 4, 4) + 10
+    dropout = a.copy()
+    dropout[1:3, 1:3] = 0
+    shifted = np.roll(a, 1, axis=0)
+    refs, masks = comparison_inputs([a, a * 3 + 200, dropout, shifted])
+    result = comparison.compare_images(refs, masks)
+    assert result.correlations[0, 1] == pytest.approx(1)
+    assert result.correlations[0, 2] < .95
+    assert result.correlations[0, 3] < .95
+
+
+@pytest.mark.parametrize("upsample", [True, False])
+def test_missing_field_of_view_stays_in_fixed_mask(comparison, comparison_inputs, upsample):
+    a = np.arange(64, dtype=np.float32).reshape(4, 4, 4) + 1
+    refs, masks = comparison_inputs([a, a])
+    nib.Nifti1Image(a[:2], np.eye(4)).to_filename(refs[1].path)
+    result = comparison.compare_images(refs, masks, upsample=upsample)
+    partial = np.zeros_like(a)
+    partial[:2] = a[:2]
+    expected = np.corrcoef(a.ravel(), partial.ravel())[0, 1]
+    assert result.correlations[0, 1] == pytest.approx(expected, abs=1e-7)
+    assert expected < .95
+
+
+@pytest.mark.parametrize("bad", [np.ones(64), np.full(64, np.nan), np.full(64, np.inf)])
+def test_unusable_vectors_name_input_and_clean_temporary_files(
+    comparison, comparison_inputs, tmp_path, bad
+):
+    refs, masks = comparison_inputs([np.arange(64), bad])
+    cache = tmp_path / "scratch"
+    cache.mkdir()
+    with pytest.raises(ValueError, match="run-2"):
+        comparison.compare_images(refs, masks, temp_dir=cache)
+    assert list(cache.iterdir()) == []
+
+
+def test_temporary_files_cleaned_on_success_and_load_failure(
+    comparison, comparison_inputs, tmp_path
+):
+    refs, masks = comparison_inputs([np.arange(64), np.arange(64)[::-1]])
+    cache = tmp_path / "scratch"
+    cache.mkdir()
+    comparison.compare_images(refs, masks, temp_dir=cache)
+    assert list(cache.iterdir()) == []
+    refs[1].path.write_bytes(b"not a NIfTI file")
+    with pytest.raises(nib.filebasedimages.ImageFileError):
+        comparison.compare_images(refs, masks, temp_dir=cache)
+    assert list(cache.iterdir()) == []
+
+
+def test_rejects_insufficient_images_empty_mask_and_invalid_blocks(
+    comparison, comparison_inputs
+):
+    refs, masks = comparison_inputs([np.arange(64), np.arange(64)])
+    with pytest.raises(ValueError, match="two"):
+        comparison.compare_images(refs[:1], masks)
+    with pytest.raises(ValueError, match="block"):
+        comparison.compare_images(refs, masks, block_size=0)
+    empty = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), np.eye(4))
+    with pytest.raises(ValueError, match="mask"):
+        comparison.compare_images(refs, SurfaceMasks(empty, empty))
