@@ -1,4 +1,4 @@
-"""Compact session-by-run montages with a single source-intensity mapping."""
+"""Compact session-by-run montages with the same contrast as GIF frames."""
 
 from __future__ import annotations
 
@@ -15,6 +15,8 @@ import numpy as np
 from nilearn.image import reorder_img, resample_to_img
 from PIL import Image, ImageDraw, ImageFont
 from PIL.PngImagePlugin import PngInfo
+
+from fmriprepviz.render import _prepare, _window
 
 ORIENTATIONS = {"x": "sagittal", "y": "coronal", "z": "axial"}
 PIXELS_PER_MM = 2
@@ -93,25 +95,20 @@ def _planes(masks):
     return target, planes
 
 
-def _collect_slices(cells, target, planes, upsample):
-    slices = {}
-    low, high = np.inf, -np.inf
+def _collect_slices(cells, target, planes, upsample, masks):
+    slices, limits = {}, {}
     for key, ref in cells.items():
-        img = _resample(nib.load(ref.path), target, "linear" if upsample else "nearest")
+        source = nib.load(ref.path)
+        # Match the movie's window on its native anatomical grid, before
+        # montage cropping or axis reordering can change the distribution.
+        display = _prepare(source, masks.pial, upsample)
+        limits[key] = _window(display, masks.pial)
+        img = _resample(source, target, "linear" if upsample else "nearest")
         data = np.asarray(img.dataobj)
-        slices[key] = {}
-        for mode, plane in planes.items():
-            section = plane.extract(data).copy()
-            finite = section[np.isfinite(section)]
-            if finite.size:
-                low, high = min(low, float(finite.min())), max(high, float(finite.max()))
-            slices[key][mode] = section
-    if not np.isfinite(low):
-        raise ValueError("No finite intensities in the montage slices.")
-    # A constant volume still has a well-defined, non-dividing-by-zero display.
-    if low == high:
-        low, high = (0., high) if high > 0 else (low, low + 1.)
-    return slices, (low, high)
+        slices[key] = {
+            mode: plane.extract(data).copy() for mode, plane in planes.items()
+        }
+    return slices, limits
 
 
 def _tile(section, plane, limits):
@@ -137,15 +134,33 @@ def _tile(section, plane, limits):
         plt.close(figure)
 
 
-def _compose(mode, plane, slices, sessions, runs, limits):
-    tiles = {key: _tile(value[mode], plane, limits) for key, value in slices.items()}
+def _cell_labels(cells, sessions, runs):
+    subject = next(iter(cells.values())).entities.get("sub")
+    prefix = f"sub-{subject} " if subject else ""
+    return {f"{ses}/{run}": f"{prefix}ses-{ses} run-{run}"
+            for ses in sessions for run in runs}
+
+
+def _draw_cell_label(draw, box, label):
+    x0, y0, x1, _ = box
+    size = 11
+    font = ImageFont.load_default(size=size)
+    while font.getlength(label) > x1 - x0 - 8 and size > 1:
+        size -= 1
+        font = ImageFont.load_default(size=size)
+    draw.text((x0 + 3, y0 + 3), label, font=font, anchor="lt",
+              fill="white", stroke_width=1, stroke_fill="black")
+
+
+def _compose(mode, plane, slices, sessions, runs, limits, labels):
+    tiles = {key: _tile(value[mode], plane, limits[key]) for key, value in slices.items()}
     width, height = next(iter(tiles.values())).size
     font = ImageFont.load_default(size=14)
     row_width = max(round(font.getlength(f"ses-{s}")) for s in sessions) + 8
     column_width = max(width, max(round(font.getlength(f"run-{r}")) for r in runs) + 8)
     header = 50
     title = (f"{ORIENTATIONS[mode]}  {mode}={plane.coordinate:g} mm | "
-             f"shared intensity: {limits[0]:.6g} to {limits[1]:.6g} | "
+             "per-frame brain percentiles (2, 98), matching GIF | "
              + ("P left / A right" if mode == "x" else "L left / R right"))
     canvas = Image.new("RGB", (max(row_width + len(runs) * (column_width + GAP),
                                     round(font.getlength(title)) + 8),
@@ -168,14 +183,19 @@ def _compose(mode, plane, slices, sessions, runs, limits):
                 missing.append(key)
                 draw.text((x + width // 2, y + height // 2), "missing", font=font,
                           fill="gray", anchor="mm")
+            _draw_cell_label(draw, boxes[key], labels[key])
     metadata = dict(sessions=sessions, runs=runs, cells=boxes, missing=missing,
-                    intensity_limits=limits, orientation=ORIENTATIONS[mode],
+                    cell_labels=labels,
+                    intensity_limits={f"{ses}/{run}": window
+                                      for (ses, run), window in limits.items()},
+                    intensity_scaling="per-frame brain percentiles (2, 98)",
+                    orientation=ORIENTATIONS[mode],
                     coordinate_mm=plane.coordinate)
     return canvas, metadata
 
 
 def write_montages(refs, masks, output, upsample=True):
-    """Write three PNGs next to output; retain one scale across all cells.
+    """Write three PNGs next to output using each corresponding GIF window.
 
     Cropping uses a shared pial bounding box with one voxel of padding per
     slice. Brain-external tissue is intentionally excluded. Only 2D slices
@@ -183,12 +203,13 @@ def write_montages(refs, masks, output, upsample=True):
     """
     sessions, runs, cells = montage_grid(refs)
     target, planes = _planes(masks)
-    slices, limits = _collect_slices(cells, target, planes, upsample)
+    slices, limits = _collect_slices(cells, target, planes, upsample, masks)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     paths = []
+    labels = _cell_labels(cells, sessions, runs)
     for mode, plane in planes.items():
-        canvas, metadata = _compose(mode, plane, slices, sessions, runs, limits)
+        canvas, metadata = _compose(mode, plane, slices, sessions, runs, limits, labels)
         path = output.with_name(f"{output.stem}_{ORIENTATIONS[mode]}.png")
         info = PngInfo()
         info.add_text("montage", json.dumps(metadata))

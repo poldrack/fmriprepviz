@@ -60,7 +60,9 @@ def test_per_frame_window_matches_gif_and_retains_tight_geometry(
         medians, red_boxes = [], []
         for ses, run in [("2", "2"), ("2", "10"), ("10", "10")]:
             x0, y0, x1, y1 = info["cells"][f"{ses}/{run}"]
-            tile = pixels[y0:y1, x0:x1]
+            # In-tile labels intentionally cover the top of the anatomy.
+            # Compare brightness and contour geometry below that annotation.
+            tile = pixels[y0 + 18:y1, x0:x1]
             gray = (tile[..., 0] == tile[..., 1]) & (tile[..., 1] == tile[..., 2])
             medians.append(np.median(tile[..., 0][gray & (tile[..., 0] > 0)]))
             red = (tile[..., 0] > 100) & (tile[..., 1] < 50)
