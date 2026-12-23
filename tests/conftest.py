@@ -13,6 +13,9 @@ import nibabel as nib
 import numpy as np
 import pytest
 
+from fmriprepviz.discovery import BoldRef
+from fmriprepviz.ribbon import BrainMasks
+
 RIBBON_SHAPE = (128, 128, 128)
 RIBBON_VOXEL_SIZE = 1.0
 RIBBON_ORIGIN = -64.0
@@ -247,3 +250,22 @@ def ribbon_mask(derivatives):
     from fmriprepviz.ribbon import load_ribbon_mask
 
     return load_ribbon_mask(derivatives, "01")
+
+
+@pytest.fixture
+def comparison_inputs(tmp_path):
+    """Build small BOLD references whose every voxel is both ribbon and brain."""
+    shape = (4, 4, 4)
+    everywhere = nib.Nifti1Image(np.ones(shape, dtype=np.uint8), np.eye(4))
+    masks = BrainMasks(ribbon=everywhere, filled=everywhere)
+
+    def build(vectors):
+        refs = []
+        for index, values in enumerate(vectors):
+            path = tmp_path / f"sub-01_ses-01_run-{index + 1}_boldref.nii.gz"
+            data = np.asarray(values, dtype=np.float32).reshape(shape)
+            nib.Nifti1Image(data, np.eye(4)).to_filename(path)
+            refs.append(BoldRef(path, {"sub": "01", "ses": "01", "run": str(index + 1)}))
+        return refs, masks
+
+    return build

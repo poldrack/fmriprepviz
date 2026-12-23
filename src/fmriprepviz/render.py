@@ -43,11 +43,18 @@ class NoMaskOverlapError(RuntimeError):
 
 
 def render_frame(
-    boldref_img, ribbon_mask, cuts, label: str, upsample: bool = True
+    boldref_img, ribbon_mask, cuts, label: str, upsample: bool = True,
+    metadata=None,
 ) -> bytes:
-    """Draw one frame and return it as PNG bytes."""
+    """Draw one frame and return it as PNG bytes.
+
+    `metadata`, when given, is filled in with what the run record needs to
+    describe this frame: its label, cuts, intensity window and display grid.
+    """
     display_img = _prepare(boldref_img, ribbon_mask, upsample)
     vmin, vmax = _window(display_img, ribbon_mask)
+    if metadata is not None:
+        metadata.update(_frame_record(display_img, cuts, label, vmin, vmax))
     nrows, ncols = _grid_shape(cuts)
     figsize = SINGLE_CUT_FIGSIZE if _is_single_cut(cuts) else FIGSIZE
     figure, axes = plt.subplots(
@@ -66,6 +73,16 @@ def render_frame(
         return _to_png(figure)
     finally:
         plt.close(figure)
+
+
+def _frame_record(display_img, cuts, label: str, vmin: float, vmax: float) -> dict:
+    return dict(
+        label=label,
+        cuts=cuts,
+        intensity_limits=[vmin, vmax],
+        shape=list(display_img.shape),
+        affine=display_img.affine.tolist(),
+    )
 
 
 def _is_single_cut(cuts) -> bool:

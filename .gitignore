@@ -9,3 +9,4 @@ build/
 *.mp4
 *.html
 .superpowers/
+!src/fmriprepviz/comparison_template.html

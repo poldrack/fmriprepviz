@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
+import time
+from PIL import Image
 import sys
 from pathlib import Path
 
@@ -10,14 +13,28 @@ import nibabel as nib
 from nibabel.filebasedimages import ImageFileError
 from nilearn.image.resampling import BoundingBoxError
 
+from fmriprepviz.comparison import compare_images
+from fmriprepviz.comparison_report import write_comparison_report
 from fmriprepviz.cuts import DEFAULT_N_CUTS, select_cuts
-from fmriprepviz.discovery import NoBoldRefsError, find_boldrefs
+from fmriprepviz.discovery import (
+    DEFAULT_ORDER,
+    SORT_ENTITIES_BY_ORDER,
+    NoBoldRefsError,
+    find_boldrefs,
+)
+from fmriprepviz.montage import montage_grid, write_montages
 from fmriprepviz.movie import DEFAULT_FPS, FFmpegNotFoundError, write_movie
 from fmriprepviz.render import NO_OVERLAP_MESSAGE, NoMaskOverlapError, render_frame
-from fmriprepviz.ribbon import load_ribbon_mask
+from fmriprepviz.ribbon import (
+    BrainMasks,
+    freesurfer_sources,
+    load_filled_mask,
+    load_ribbon_mask,
+)
 from fmriprepviz.viewer import write_html
+from fmriprepviz.outputs import output_paths
+from fmriprepviz.provenance import write_run_record
 
-DEFAULT_OUTPUT = Path("qc.gif")
 DEFAULT_DISPLAY_MODE = "xyz"
 
 
@@ -36,9 +53,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--task", nargs="+", help="restrict to these task labels")
     parser.add_argument("--run", nargs="+", help="restrict to these run labels")
     parser.add_argument(
-        "-o", "--output", type=Path, default=DEFAULT_OUTPUT,
-        help="output movie; .gif or .mp4 (default: qc.gif)",
+        "--order", choices=tuple(SORT_ENTITIES_BY_ORDER), default=DEFAULT_ORDER,
+        help=(
+            "frame order: session first, or task/acquisition/run then session "
+            "for comparing matching runs across sessions (default: session)"
+        ),
     )
+    parser.add_argument(
+        "-o", "--output", type=Path, default=None,
+        help="exact movie path override; companions retain automatic BIDS-like names",
+    )
+    parser.add_argument("--output-dir", type=Path, help="output directory (default: current directory)")
+    parser.add_argument("--movie-format", choices=("gif", "mp4"), help="movie format (default: gif)")
     parser.add_argument(
         "--fps", type=int, default=DEFAULT_FPS, help="frames per second"
     )
@@ -73,6 +99,18 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--montages", action="store_true",
+        help="also write three session-by-run PNG montages with the same per-frame contrast as the movie",
+    )
+    parser.add_argument(
+        "--compare-pairs", type=int, metavar="N",
+        help="rank all spatial-pattern pairs and visualize the top N in a separate HTML report",
+    )
+    parser.add_argument(
+        "--comparison-mask", choices=("cortex", "full"), default="cortex",
+        help="comparison voxels: cortical ribbon (default) or full filled pial mask",
+    )
+    parser.add_argument(
         "--no-html", action="store_true", help="skip the HTML viewer"
     )
     parser.add_argument(
@@ -89,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return _run(args)
+        return _run(args, list(sys.argv[1:] if argv is None else argv))
     except BoundingBoxError:
         # Must precede ValueError: BoundingBoxError subclasses it, and Python
         # matches except clauses in order, so the general clause below would
@@ -107,17 +145,28 @@ def main(argv=None) -> int:
         return 1
 
 
-def _run(args) -> int:
+def _run(args, argv=None) -> int:
+    started = time.perf_counter()
     _validate_fps(args.fps)
+    if args.compare_pairs is not None and args.compare_pairs <= 0:
+        raise ValueError("--compare-pairs must be positive.")
     refs = find_boldrefs(
-        args.derivatives, args.subject, ses=args.ses, task=args.task, run=args.run
+        args.derivatives, args.subject, ses=args.ses, task=args.task, run=args.run,
+        order=args.order,
     )
+    if args.compare_pairs is not None and len(refs) < 2:
+        raise ValueError("Pair comparison requires at least two BOLD references.")
+    if args.montages:
+        montage_grid(refs)
     if len(refs) == 1:
         print(
             "warning: only one frame was found, so the movie cannot show "
             "cross-session drift.",
             file=sys.stderr,
         )
+    paths = output_paths(refs, output=args.output, output_dir=args.output_dir,
+                         movie_format=args.movie_format, mask_mode=args.comparison_mask,
+                         compare=args.compare_pairs is not None)
     mask = load_ribbon_mask(
         args.derivatives,
         args.subject,
@@ -125,22 +174,95 @@ def _run(args) -> int:
         fs_dir=args.fs_dir,
         xfm=args.fs_to_t1w_xfm,
     )
+    brain_masks = _load_brain_masks(args, mask)
+    comparison = _compare_inputs(args, refs, brain_masks)
     cuts = _resolve_cuts(args, mask)
-    frames = _render_frames(refs, mask, cuts, upsample=not args.no_upsample)
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    write_movie(frames, args.output, fps=args.fps)
-    print(f"wrote {args.output}", file=sys.stderr)
-    if not args.no_html:
-        html_path = args.output.with_suffix(".html")
-        write_html(
-            frames,
-            [ref.label for ref in refs],
-            html_path,
-            fps=args.fps,
-            title=f"fmriprepviz sub-{args.subject}",
-        )
-        print(f"wrote {html_path}", file=sys.stderr)
+    frames, frame_records = _render_frames(refs, mask, cuts, upsample=not args.no_upsample)
+    paths.movie.parent.mkdir(parents=True, exist_ok=True)
+    write_movie(frames, paths.movie, fps=args.fps)
+    outputs = {"movie": paths.movie}
+    analysis = dict(frames=frame_records, montages={}, comparison=None)
+    _write_companions(args, refs, mask, brain_masks, frames, comparison, paths, outputs, analysis)
+    analysis["elapsed_seconds_before_provenance"] = time.perf_counter() - started
+    sources = _mask_sources(args, mask, brain_masks)
+    parameters = dict(requested=vars(args), effective=dict(
+        output_dir=paths.movie.parent.resolve(), movie_format=paths.movie.suffix[1:],
+        interpolation="nearest" if args.no_upsample else "linear",
+        masks=sources, cuts=cuts, movie_window_percentiles=[2, 98],
+        movie_window_mask="cortical ribbon", comparison_mask=args.comparison_mask,
+        comparison_metric="1 - Pearson r", standardization_ddof=0,
+        scoring_block_size=8192, storage_dtype="float32", accumulation_dtype="float64"))
+    outputs["metrics"] = paths.metrics
+    outputs = {key: str(path.resolve()) for key, path in outputs.items()}
+    write_run_record(paths.metrics, refs, parameters, outputs, analysis,
+                     ribbon_path=sources["ribbon"]["source"], argv=argv)
+    for path in outputs.values():
+        print(f"wrote {path}", file=sys.stderr)
     return 0
+
+
+def _load_brain_masks(args, mask):
+    """Add the filled brain mask, which only pair comparison needs.
+
+    It exists solely in FreeSurfer's ribbon.mgz, so the movie and montages --
+    which need the ribbon alone -- keep working without a FreeSurfer directory.
+    """
+    if args.compare_pairs is None:
+        return None
+    filled = load_filled_mask(
+        args.derivatives, args.subject, reference=mask,
+        fs_dir=args.fs_dir, xfm=args.fs_to_t1w_xfm,
+    )
+    return BrainMasks(ribbon=mask, filled=filled)
+
+
+def _mask_sources(args, mask, brain_masks) -> dict:
+    """The files each mask was built from, for the run record."""
+    freesurfer = None
+    if brain_masks is not None or mask.get_filename() is None:
+        ribbon_path, xfm_path = freesurfer_sources(
+            args.derivatives, args.subject, args.fs_dir, args.fs_to_t1w_xfm
+        )
+        freesurfer = dict(source=str(ribbon_path.resolve()),
+                          fs_to_t1w_xfm=str(xfm_path.resolve()))
+    # A ribbon read straight from a file is already in the T1w space; one
+    # built in memory can only have come through the FreeSurfer path.
+    ribbon = freesurfer if mask.get_filename() is None else dict(
+        source=str(Path(mask.get_filename()).resolve()), fs_to_t1w_xfm=None)
+    return dict(ribbon=ribbon, filled=freesurfer if brain_masks is not None else None)
+
+
+def _write_companions(args, refs, mask, brain_masks, frames, comparison, paths, outputs, analysis):
+    if not args.no_html:
+        write_html(frames, [ref.label for ref in refs], paths.movie_html,
+                   fps=args.fps, title=f"fmriprepviz sub-{args.subject}")
+        outputs["movie_html"] = paths.movie_html
+    if args.montages:
+        for path in write_montages(refs, mask, paths.movie, upsample=not args.no_upsample):
+            with Image.open(path) as image:
+                metadata = json.loads(image.info["montage"])
+            orientation = metadata["orientation"]
+            analysis["montages"][orientation] = metadata
+            outputs[f"montage_{orientation}"] = path
+    if comparison is not None:
+        artifacts = write_comparison_report(
+            refs, brain_masks, comparison, paths.movie, args.compare_pairs,
+            upsample=not args.no_upsample)
+        outputs.update(zip(("comparisons", "pairs", "images"), artifacts.paths))
+        analysis["comparison"] = artifacts.analysis
+
+
+def _compare_inputs(args, refs, masks):
+    if args.compare_pairs is None:
+        return None
+    print(f"comparing {len(refs)} spatial patterns using the {args.comparison_mask} mask",
+          file=sys.stderr)
+    comparison = compare_images(refs, masks, upsample=not args.no_upsample,
+                                mask_mode=args.comparison_mask)
+    print(f"ranked {len(comparison.pairs)} pairs in {comparison.elapsed_seconds:.1f}s; "
+          f"temporary storage {comparison.temporary_bytes / 1048576:.1f} MiB (removed)",
+          file=sys.stderr)
+    return comparison
 
 
 def _validate_fps(fps: int) -> None:
@@ -162,14 +284,17 @@ def _resolve_cuts(args, mask) -> dict[str, list[float]]:
     return {display_modes[0]: list(args.cut_coords)}
 
 
-def _render_frames(refs, mask, cuts, upsample: bool) -> list[bytes]:
-    frames = []
+def _render_frames(refs, mask, cuts, upsample: bool) -> tuple[list[bytes], list[dict]]:
+    frames, records = [], []
     for index, ref in enumerate(refs, start=1):
         label = f"{index}/{len(refs)}  {ref.label}"
         print(f"rendering {label}", file=sys.stderr)
+        metadata = dict(id=index - 1)
+        records.append(metadata)
         frames.append(
             render_frame(
-                nib.load(ref.path), mask, cuts, label, upsample=upsample
+                nib.load(ref.path), mask, cuts, label, upsample=upsample,
+                metadata=metadata,
             )
         )
-    return frames
+    return frames, records

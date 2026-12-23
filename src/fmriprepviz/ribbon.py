@@ -4,11 +4,16 @@ The mask is a binary (or, after resampling, continuous 0..1) volume: gray
 matter is a sheet, so contouring it at level 0.5 at render time traces the
 white surface along its inner boundary and the pial along its outer, and no
 separate boundary extraction happens here.
+
+Pair comparison additionally needs everything inside the pial surface. That
+filled mask exists only in FreeSurfer's ribbon.mgz, so it is moved through the
+same fsnative-to-T1w transform, straight onto the ribbon's grid.
 """
 
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 import nibabel as nib
@@ -26,6 +31,8 @@ RIBBON_RELATIVE_PATH = Path("mri") / "ribbon.mgz"
 MASK_THRESHOLD = 0.5
 
 RIBBON_LABELS = (3, 42)  # left/right cortical gray matter
+WHITE_LABELS = (2, 41)  # left/right cerebral white matter
+FILLED_LABELS = WHITE_LABELS + RIBBON_LABELS  # everything inside the pial
 RIBBON_MASK_PATTERN = "*_desc-ribbon_mask.nii.gz"
 T1W_PATTERN = "*_desc-preproc_T1w.nii.gz"
 FS_TO_T1W_PATTERN = "*_from-fsnative_to-T1w_mode-image_xfm.txt"
@@ -33,6 +40,14 @@ FS_TO_T1W_PATTERN = "*_from-fsnative_to-T1w_mode-image_xfm.txt"
 
 class FreeSurferNotFoundError(RuntimeError):
     """No FreeSurfer subject directory containing a ribbon could be used."""
+
+
+@dataclass(frozen=True)
+class BrainMasks:
+    """The two masks pair comparison needs, on one shared T1w-space grid."""
+
+    ribbon: nib.Nifti1Image  # cortical gray matter
+    filled: nib.Nifti1Image  # everything inside the pial surface
 
 
 def resolve_fs_dir(derivatives_root, subject: str, fs_dir=None) -> Path:
@@ -108,6 +123,35 @@ def load_ribbon_mask(
         ) from fallback_error
 
 
+def load_filled_mask(
+    derivatives_root, subject: str, reference, fs_dir=None, xfm=None
+) -> nib.Nifti1Image:
+    """Return the mask of everything inside the pial, on `reference`'s grid.
+
+    `reference` is the ribbon mask the caller already resolved. Resampling
+    onto its grid, rather than the T1w image's, keeps the two masks voxel for
+    voxel comparable even when --ribbon names a mask on a grid of its own.
+    """
+    return _labels_from_freesurfer(
+        derivatives_root, subject, fs_dir, xfm, FILLED_LABELS, reference
+    )
+
+
+def freesurfer_sources(
+    derivatives_root, subject: str, fs_dir=None, xfm=None
+) -> tuple[Path, Path]:
+    """The ribbon.mgz and fsnative-to-T1w transform the FreeSurfer path uses."""
+    xfm_path = (
+        Path(xfm)
+        if xfm is not None
+        else find_unique_anat(derivatives_root, subject, FS_TO_T1W_PATTERN)
+    )
+    ribbon_path = (
+        resolve_fs_dir(derivatives_root, subject, fs_dir) / RIBBON_RELATIVE_PATH
+    )
+    return ribbon_path, xfm_path
+
+
 def _ribbon_from_freesurfer(derivatives_root, subject: str, fs_dir, xfm):
     """Build the ribbon mask from FreeSurfer, moved into the T1w space.
 
@@ -118,13 +162,17 @@ def _ribbon_from_freesurfer(derivatives_root, subject: str, fs_dir, xfm):
     a BOLD voxel several times that.
     """
     t1w_path = find_unique_anat(derivatives_root, subject, T1W_PATTERN)
-    xfm_path = (
-        Path(xfm)
-        if xfm is not None
-        else find_unique_anat(derivatives_root, subject, FS_TO_T1W_PATTERN)
+    return _labels_from_freesurfer(
+        derivatives_root, subject, fs_dir, xfm, RIBBON_LABELS, nib.load(t1w_path)
     )
-    ribbon_path = (
-        resolve_fs_dir(derivatives_root, subject, fs_dir) / RIBBON_RELATIVE_PATH
+
+
+def _labels_from_freesurfer(
+    derivatives_root, subject: str, fs_dir, xfm, labels, reference
+):
+    """Resample the ribbon.mgz voxels carrying `labels` onto `reference`."""
+    ribbon_path, xfm_path = freesurfer_sources(
+        derivatives_root, subject, fs_dir, xfm
     )
     ribbon_img = nib.load(ribbon_path)
     data = np.asarray(ribbon_img.dataobj)
@@ -134,17 +182,15 @@ def _ribbon_from_freesurfer(derivatives_root, subject: str, fs_dir, xfm):
     # moving image's dtype through map_coordinates, so an integer mask here
     # would round every interpolated value back to a staircase, silently
     # discarding the sub-voxel accuracy order=1 is meant to provide.
-    gray = nib.Nifti1Image(
-        np.isin(data, RIBBON_LABELS).astype(np.float32), ribbon_img.affine
+    selected = nib.Nifti1Image(
+        np.isin(data, labels).astype(np.float32), ribbon_img.affine
     )
     # The ITK file stores the point map from the T1w (fixed) image to fsnative
     # (moving), which is the direction resampling.apply pulls, so it is used
     # as loaded. Inverting it here would displace the ribbon by twice the
     # true offset, silently.
     transform = nt.linear.load(xfm_path, fmt="itk")
-    aligned = nt_apply(
-        transform, gray, reference=nib.load(t1w_path), order=1
-    )
+    aligned = nt_apply(transform, selected, reference=reference, order=1)
     _require_overlap_on_the_t1w_grid(aligned, ribbon_path, xfm_path)
     return aligned
 

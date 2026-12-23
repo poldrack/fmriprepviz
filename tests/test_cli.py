@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import shutil
 
 import nibabel as nib
@@ -13,7 +14,9 @@ from fmriprepviz.render import NO_OVERLAP_MESSAGE
 def test_parser_defaults():
     args = build_parser().parse_args(["/derivs", "--subject", "01"])
     assert args.subject == "01"
-    assert args.output.name == "qc.gif"
+    assert args.output is None
+    assert args.output_dir is None
+    assert args.movie_format is None
     assert args.fps == 2
     assert args.n_cuts == 1
     assert args.display_mode == "xyz"
@@ -103,7 +106,7 @@ def test_end_to_end_writes_a_gif_and_a_viewer(derivatives, tmp_path):
     )
     assert exit_code == 0
     assert output.is_file()
-    assert output.with_suffix(".html").is_file()
+    assert output.with_name("sub-01_space-T1w_desc-registration_report.html").is_file()
 
 
 def test_gif_has_one_frame_per_boldref(derivatives, tmp_path):
@@ -133,7 +136,7 @@ def test_no_html_skips_the_viewer(derivatives, tmp_path):
             "--n-cuts", "3", "--no-html",
         ]
     )
-    assert not output.with_suffix(".html").exists()
+    assert not output.with_name("sub-01_space-T1w_desc-registration_report.html").exists()
 
 
 def test_single_frame_warns_but_still_writes(derivatives, tmp_path, capsys):
@@ -342,7 +345,7 @@ def test_html_title_names_the_subject(derivatives, tmp_path):
     main(
         [str(derivatives), "--subject", "01", "-o", str(output), "--n-cuts", "3"]
     )
-    html_text = output.with_suffix(".html").read_text()
+    html_text = output.with_name("sub-01_space-T1w_desc-registration_report.html").read_text()
     assert "<title>fmriprepviz sub-01</title>" in html_text
 
 
@@ -438,3 +441,156 @@ def test_ffmpeg_encode_failure_exits_non_zero_with_a_message(
     )
     assert exit_code == 1
     assert "ffmpeg" in capsys.readouterr().err.lower()
+
+
+def test_montages_option_writes_three_pngs_from_originals(derivatives, tmp_path):
+    output = tmp_path / "montages" / "qc.gif"
+    result = main([
+        str(derivatives), "--subject", "01", "--task", "rest",
+        "--montages", "--no-html", "-o", str(output),
+    ])
+    assert result == 0
+    assert output.is_file()
+    for orientation in ("sagittal", "coronal", "axial"):
+        with Image.open(output.with_name(f"sub-01_task-rest_space-T1w_desc-{orientation}_montage.png")) as image:
+            assert image.format == "PNG"
+
+
+def test_montages_reject_ambiguous_runs(derivatives, tmp_path, capsys):
+    result = main([
+        str(derivatives), "--subject", "01", "--montages",
+        "-o", str(tmp_path / "qc.gif"),
+    ])
+    assert result == 1
+    assert "ambiguous" in capsys.readouterr().err.lower()
+
+
+@pytest.mark.parametrize("mask_mode", ["cortex", "full"])
+def test_comparison_outputs_are_opt_in_and_independent_of_movie_html(derivatives, tmp_path, mask_mode):
+    import csv
+    output = tmp_path / "pairs" / "qc.gif"
+    result = main([
+        str(derivatives), "--subject", "01", "--task", "rest", "--run", "1",
+        "--compare-pairs", "1", "--comparison-mask", mask_mode, "--no-html", "-o", str(output),
+    ])
+    assert result == 0
+    assert output.exists()
+    assert not output.with_name("sub-01_space-T1w_desc-registration_report.html").exists()
+    assert output.with_name(f"sub-01_task-rest_run-1_space-T1w_desc-{mask_mode}Comparison_report.html").exists()
+    with output.with_name(f"sub-01_task-rest_run-1_space-T1w_desc-{mask_mode}Pairwise_scores.tsv").open() as stream:
+        rows = list(csv.DictReader(stream, delimiter="\t"))
+    assert len(rows) == 1
+    assert rows[0]["comparison_mask"] == mask_mode
+    assert build_parser().parse_args(["/derivs", "--subject", "01"]).comparison_mask == "cortex"
+    assert build_parser().parse_args(["/derivs", "--subject", "01"]).compare_pairs is None
+
+
+@pytest.mark.parametrize("count,filters,message", [
+    ("0", [], "positive"), ("-1", [], "positive"),
+    ("5", ["--ses", "02", "--task", "nback"], "two"),
+])
+def test_comparison_validation_precedes_output(derivatives, tmp_path, capsys, count, filters, message):
+    output = tmp_path / "new" / "qc.gif"
+    result = main([
+        str(derivatives), "--subject", "01", "--compare-pairs", count,
+        "-o", str(output), *filters,
+    ])
+    assert result == 1
+    assert message in capsys.readouterr().err
+    assert not output.parent.exists()
+
+
+def test_automatic_outputs_include_complete_run_record(derivatives, tmp_path):
+    import json
+    argv = [str(derivatives), "--subject", "01", "--task", "rest", "--run", "1",
+            "--output-dir", str(tmp_path), "--compare-pairs", "1", "--montages"]
+    assert main(argv) == 0
+    prefix = "sub-01_task-rest_run-1_space-T1w"
+    assert (tmp_path / f"{prefix}_desc-registration_movie.gif").exists()
+    record = json.loads((tmp_path / f"{prefix}_desc-cortexQC_metrics.json").read_text())
+    assert record["Invocation"] == argv
+    assert record["Parameters"]["requested"]["fps"] == 2
+    assert record["Parameters"]["effective"]["interpolation"] == "linear"
+    assert len(record["Inputs"]) == 2
+    assert len(record["Ribbon"]["sha256"]) == 64
+    assert len(record["Analysis"]["frames"]) == 2
+    assert len(record["Analysis"]["frames"][0]["intensity_limits"]) == 2
+    assert len(record["Analysis"]["montages"]) == 3
+    assert len(record["Analysis"]["comparison"]["image_rankings"]) == 2
+    assert len(record["Analysis"]["comparison"]["pair_rankings"]) == 1
+    assert all(Path(p).exists() for p in record["Outputs"].values())
+
+
+def test_json_written_without_comparison(derivatives, tmp_path):
+    import json
+    assert main([str(derivatives), "--subject", "01", "--output-dir", str(tmp_path),
+                 "--no-html"]) == 0
+    record = json.loads((tmp_path / "sub-01_space-T1w_desc-registrationQC_metrics.json").read_text())
+    assert record["Analysis"]["comparison"] is None
+    assert record["Parameters"]["requested"]["compare_pairs"] is None
+
+
+def _metrics(directory, name):
+    import json
+    return json.loads((directory / name).read_text())
+
+
+def test_full_mask_comparison_follows_the_fsnative_to_t1w_transform(
+    derivatives_misaligned, tmp_path
+):
+    """Scored on FreeSurfer's untransformed grid, a third of the filled mask
+    would sit outside the brain and drag every within-mask mean down.
+    """
+    assert main([
+        str(derivatives_misaligned), "--subject", "01", "--task", "rest", "--run", "1",
+        "--compare-pairs", "1", "--comparison-mask", "full", "--no-html",
+        "--output-dir", str(tmp_path),
+    ]) == 0
+    record = _metrics(tmp_path, "sub-01_task-rest_run-1_space-T1w_desc-fullQC_metrics.json")
+    means = record["Analysis"]["comparison"]["normalization"]["means"]
+    assert all(mean > 850 for mean in means)
+
+
+def test_comparison_without_freesurfer_names_what_is_missing(
+    tmp_path, monkeypatch, capsys
+):
+    """The movie needs only fMRIPrep's ribbon; comparison panels also need
+    the filled brain, which only FreeSurfer provides.
+    """
+    from conftest import _write_anat, _write_boldrefs
+
+    monkeypatch.delenv("SUBJECTS_DIR", raising=False)
+    root = tmp_path / "derivatives"
+    _write_boldrefs(root)
+    _write_anat(root)
+    movie_only = tmp_path / "movie"
+    common = [str(root), "--subject", "01", "--task", "rest", "--run", "1", "--no-html"]
+    assert main(common + ["--output-dir", str(movie_only)]) == 0
+    compared = tmp_path / "compared"
+    assert main(common + ["--compare-pairs", "1", "--output-dir", str(compared)]) == 1
+    assert "ribbon.mgz" in capsys.readouterr().err
+    assert not compared.exists()
+
+
+def test_run_record_names_the_fmriprep_ribbon_it_used(derivatives, tmp_path):
+    assert main([str(derivatives), "--subject", "01", "--no-html",
+                 "--output-dir", str(tmp_path)]) == 0
+    record = _metrics(tmp_path, "sub-01_space-T1w_desc-registrationQC_metrics.json")
+    masks = record["Parameters"]["effective"]["masks"]
+    assert record["Ribbon"]["path"].endswith("sub-01_desc-ribbon_mask.nii.gz")
+    assert masks["ribbon"] == {"source": record["Ribbon"]["path"], "fs_to_t1w_xfm": None}
+    assert masks["filled"] is None
+    assert record["Parameters"]["effective"]["movie_window_mask"] == "cortical ribbon"
+
+
+def test_run_record_names_the_freesurfer_sources_it_used(derivatives, tmp_path):
+    fs_dir = derivatives / "sourcedata" / "freesurfer" / "sub-01"
+    assert main([str(derivatives), "--subject", "01", "--task", "rest", "--run", "1",
+                 "--fs-dir", str(fs_dir), "--compare-pairs", "1", "--no-html",
+                 "--output-dir", str(tmp_path)]) == 0
+    record = _metrics(tmp_path, "sub-01_task-rest_run-1_space-T1w_desc-cortexQC_metrics.json")
+    masks = record["Parameters"]["effective"]["masks"]
+    assert record["Ribbon"]["path"].endswith("ribbon.mgz")
+    assert masks["ribbon"] == masks["filled"]
+    assert masks["ribbon"]["source"] == record["Ribbon"]["path"]
+    assert masks["ribbon"]["fs_to_t1w_xfm"].endswith("from-fsnative_to-T1w_mode-image_xfm.txt")

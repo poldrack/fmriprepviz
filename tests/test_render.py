@@ -449,3 +449,20 @@ def test_multi_cut_frame_size_is_unchanged(ribbon_mask, cuts, boldrefs):
         nib.load(boldrefs[0].path), ribbon_mask, cuts, boldrefs[0].label
     )
     assert Image.open(io.BytesIO(png)).size == FRAME_SIZE
+
+
+def test_metadata_records_the_window_and_the_display_grid(
+    ribbon_mask, cuts, boldrefs
+):
+    """The run record must describe the frame that was actually drawn."""
+    from fmriprepviz.render import _prepare, _window
+
+    boldref = nib.load(boldrefs[0].path)
+    metadata = {}
+    render_frame(boldref, ribbon_mask, cuts, "label", metadata=metadata)
+    display = _prepare(boldref, ribbon_mask, upsample=True)
+    assert metadata["intensity_limits"] == list(_window(display, ribbon_mask))
+    assert metadata["shape"] == list(ribbon_mask.shape)
+    assert np.allclose(metadata["affine"], ribbon_mask.affine)
+    assert metadata["label"] == "label"
+    assert metadata["cuts"] == cuts
