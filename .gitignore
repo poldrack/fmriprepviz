@@ -9,3 +9,4 @@ build/
 *.mp4
 *.html
 !src/fmriprepviz/comparison_template.html
+.DS_Store
