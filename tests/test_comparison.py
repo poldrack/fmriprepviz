@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from fmriprepviz.discovery import BoldRef
-from fmriprepviz.ribbon import SurfaceMasks
+from fmriprepviz.ribbon import BrainMasks
 
 
 @pytest.fixture
@@ -103,7 +103,7 @@ def test_rejects_insufficient_images_empty_mask_and_invalid_blocks(
         comparison.compare_images(refs, masks, block_size=0)
     empty = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), np.eye(4))
     with pytest.raises(ValueError, match="mask"):
-        comparison.compare_images(refs, SurfaceMasks(empty, empty))
+        comparison.compare_images(refs, BrainMasks(empty, empty))
 
 
 @pytest.mark.parametrize("upsample", [True, False])
@@ -128,9 +128,9 @@ def two_tissue_inputs(comparison_inputs):
     b = a.copy()
     b[:32] = 1000 - a[:32]
     refs, masks = comparison_inputs([a, b])
-    white = np.zeros((4, 4, 4), dtype=np.uint8)
-    white[:2] = 1
-    masks = SurfaceMasks(nib.Nifti1Image(white, np.eye(4)), masks.pial)
+    ribbon = np.ones((4, 4, 4), dtype=np.uint8)
+    ribbon[:2] = 0
+    masks = BrainMasks(nib.Nifti1Image(ribbon, np.eye(4)), masks.filled)
     return refs, masks, a, b
 
 
@@ -156,7 +156,8 @@ def test_full_mask_flag_restores_filled_volume_scores(comparison, two_tissue_inp
 
 def test_empty_cortex_and_unknown_mask_rejected(comparison, comparison_inputs):
     refs, masks = comparison_inputs([np.arange(64), -np.arange(64)])
-    all_white = SurfaceMasks(masks.pial, masks.pial)
+    empty = nib.Nifti1Image(np.zeros((4, 4, 4), dtype=np.uint8), np.eye(4))
+    all_white = BrainMasks(ribbon=empty, filled=masks.filled)
     with pytest.raises(ValueError, match="cortex.*mask|cortical.*mask"):
         comparison.compare_images(refs, all_white)
     assert comparison.compare_images(refs, all_white, mask_mode="full").mask_voxels == 64

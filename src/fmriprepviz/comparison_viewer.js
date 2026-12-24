@@ -25,7 +25,7 @@ globalThis.createFmriprepViewer = function(bundle, limit) {
         return values;
     }
     const masksPromise = supported ? Promise.all(
-        ["pial", "white", "comparison"].map(async key => [key, await decode(bundle.masks[key], "mask")])
+        ["context", "ribbon", "comparison"].map(async key => [key, await decode(bundle.masks[key], "mask")])
     ).then(entries => Object.fromEntries(entries)) : null;
     // Register a rejection handler immediately; selectPair will display any error.
     if (masksPromise) masksPromise.catch(() => {});
@@ -94,13 +94,13 @@ globalThis.createFmriprepViewer = function(bundle, limit) {
     }
     function slicePixels(plane, field, nx, ny) {
         const pixels = new ImageData(nx,ny), difference = field === "difference";
-        const mask = difference ? masks.comparison : masks.pial;
+        const mask = difference ? masks.comparison : masks.context;
         const shown = blinkTimer !== null && field === "a" ? (phase%2 ? "b" : "a") : field;
         for (let y=0; y<ny; y++) for (let x=0; x<nx; x++) {
             const i = math.index(math.pixelToVoxel(plane,x,y,position,shape),shape);
             const value = difference ? active.b[i]-active.a[i] : active[shown][i];
             let rgb = mask[i] ? color(value,difference) : [0,0,0];
-            if (boundary(masks.white,plane,x,y,nx,ny) || boundary(masks.pial,plane,x,y,nx,ny)) {
+            if (boundary(masks.ribbon,plane,x,y,nx,ny)) {
                 rgb = difference ? [136,136,136] : [255,50,50];
             }
             pixels.data.set([...rgb,255],4*(x+nx*y));

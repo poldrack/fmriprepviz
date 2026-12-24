@@ -9,6 +9,7 @@ import nibabel as nib
 import numpy as np
 
 from fmriprepviz.render import _prepare
+from fmriprepviz.ribbon import MASK_THRESHOLD
 
 
 @dataclass(frozen=True)
@@ -40,19 +41,32 @@ def input_label(ref):
 
 
 def comparison_mask(masks, mode="cortex"):
-    """Select ribbon labels 3/42 (cortex) or 2/3/41/42 (filled pial)."""
-    inside = np.asarray(masks.pial.dataobj) > 0
-    if mode == "cortex":
-        inside &= np.asarray(masks.white.dataobj) == 0
-    elif mode != "full":
+    """Select the cortical ribbon (cortex) or everything inside the pial (full)."""
+    sources = {"cortex": masks.ribbon, "full": masks.filled}
+    if mode not in sources:
         raise ValueError(f"Unknown comparison mask {mode!r}; use cortex or full.")
+    inside = _foreground(sources[mode])
     if not inside.any():
         raise ValueError(f"The {mode} comparison mask contains no voxels.")
     return inside
 
 
+def context_mask(masks):
+    """Voxels shown in the A/B panels: the whole brain, whatever is scored.
+
+    The ribbon is included explicitly because it can come from fMRIPrep while
+    the filled mask comes from FreeSurfer, and a scored voxel must never be
+    blanked by a boundary the two derivations drew a fraction apart.
+    """
+    return _foreground(masks.filled) | _foreground(masks.ribbon)
+
+
+def _foreground(mask_img):
+    return np.asarray(mask_img.dataobj) >= MASK_THRESHOLD
+
+
 def _standardize(ref, masks, inside, upsample):
-    display = _prepare(nib.load(ref.path), masks.pial, upsample)
+    display = _prepare(nib.load(ref.path), masks.ribbon, upsample)
     values = np.asarray(display.dataobj, dtype=np.float64)[inside]
     if not np.isfinite(values).all():
         raise ValueError(f"Nonfinite brain intensities in {input_label(ref)} ({ref.path}).")

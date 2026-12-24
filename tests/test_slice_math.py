@@ -44,7 +44,7 @@ global.document = {getElementById(id){if(!elements.has(id))elements.set(id,eleme
 require(SCRIPT);
 (async()=>{
  const viewer=createFmriprepViewer({grid:{shape:[1,1,1],affine:[]},
- masks:{pial:'bad',white:'bad',comparison:'bad'},volumes:{}},1);
+ masks:{context:'bad',ribbon:'bad',comparison:'bad'},volumes:{}},1);
  const pending=viewer.selectPair({left:0,right:1});
  assert.equal(document.getElementById('slice-viewer').hidden,true,'stale pixels visible during load');
  await pending;

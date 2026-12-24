@@ -8,5 +8,6 @@ build/
 *.gif
 *.mp4
 *.html
+.superpowers/
 !src/fmriprepviz/comparison_template.html
 .DS_Store

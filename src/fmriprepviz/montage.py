@@ -18,6 +18,7 @@ from PIL.PngImagePlugin import PngInfo
 
 from fmriprepviz.outputs import output_paths
 from fmriprepviz.render import _prepare, _window
+from fmriprepviz.ribbon import MASK_THRESHOLD
 
 ORIENTATIONS = {"x": "sagittal", "y": "coronal", "z": "axial"}
 PIXELS_PER_MM = 2
@@ -27,8 +28,7 @@ GAP = 2
 @dataclass(frozen=True)
 class SlicePlane:
     selector: tuple
-    white: np.ndarray
-    pial: np.ndarray
+    ribbon: np.ndarray
     spacing: tuple[float, float]
     coordinate: float
 
@@ -66,44 +66,45 @@ def _resample(img, target, interpolation):
                            force_resample=True, copy_header=True)
 
 
-def _planes(masks):
-    # Axis-aligned RAS coordinates also handle FreeSurfer's native voxel order.
-    target = reorder_img(masks.pial, resample="nearest", copy_header=True)
-    pial = np.asarray(target.dataobj) > 0
-    white = np.asarray(_resample(masks.white, target, "nearest").dataobj) > 0
-    occupied = np.argwhere(pial)
+def _planes(ribbon_mask):
+    # Axis-aligned RAS coordinates also handle a T1w grid stored in another
+    # voxel order. The ribbon's outer edge is the pial, so its bounding box is
+    # the brain's.
+    target = reorder_img(ribbon_mask, resample="nearest", copy_header=True)
+    ribbon = np.asarray(target.dataobj) >= MASK_THRESHOLD
+    occupied = np.argwhere(ribbon)
     if not occupied.size:
-        raise ValueError("No anatomy in the pial mask for montage cropping.")
+        raise ValueError("No anatomy in the ribbon mask for montage cropping.")
     center = np.rint((occupied.min(axis=0) + occupied.max(axis=0)) / 2).astype(int)
     planes = {}
     for axis, mode in enumerate(ORIENTATIONS):
         selector = [slice(None)] * 3
         selector[axis] = int(center[axis])
-        section = pial[tuple(selector)]
+        section = ribbon[tuple(selector)]
         positions = np.argwhere(section)
         if not positions.size:
             raise ValueError(f"No anatomy at the central {mode} slice.")
         remaining = [i for i in range(3) if i != axis]
         for j, dimension in enumerate(remaining):
             low = max(0, int(positions[:, j].min()) - 1)
-            high = min(pial.shape[dimension], int(positions[:, j].max()) + 2)
+            high = min(ribbon.shape[dimension], int(positions[:, j].max()) + 2)
             selector[dimension] = slice(low, high)
         selector = tuple(selector)
         spacing = tuple(float(target.header.get_zooms()[i]) for i in remaining)
         coordinate = float(nib.affines.apply_affine(target.affine, center)[axis])
-        planes[mode] = SlicePlane(selector, np.rot90(white[selector]),
-                                  np.rot90(pial[selector]), spacing, coordinate)
+        planes[mode] = SlicePlane(selector, np.rot90(ribbon[selector]),
+                                  spacing, coordinate)
     return target, planes
 
 
-def _collect_slices(cells, target, planes, upsample, masks):
+def _collect_slices(cells, target, planes, upsample, ribbon_mask):
     slices, limits = {}, {}
     for key, ref in cells.items():
         source = nib.load(ref.path)
         # Match the movie's window on its native anatomical grid, before
         # montage cropping or axis reordering can change the distribution.
-        display = _prepare(source, masks.pial, upsample)
-        limits[key] = _window(display, masks.pial)
+        display = _prepare(source, ribbon_mask, upsample)
+        limits[key] = _window(display, ribbon_mask)
         img = _resample(source, target, "linear" if upsample else "nearest")
         data = np.asarray(img.dataobj)
         slices[key] = {
@@ -123,9 +124,11 @@ def _tile(section, plane, limits):
         axis = figure.add_axes([0, 0, 1, 1])
         axis.imshow(np.ma.masked_invalid(section), cmap="gray", origin="upper",
                     vmin=limits[0], vmax=limits[1], interpolation="nearest", aspect="auto")
-        for mask in (plane.white, plane.pial):
-            if mask.any() and not mask.all():
-                axis.contour(mask, levels=[.5], colors="red", linewidths=.6)
+        # The ribbon is a gray-matter sheet, so this one level set traces the
+        # white surface along its inner edge and the pial along its outer.
+        if plane.ribbon.any() and not plane.ribbon.all():
+            axis.contour(plane.ribbon, levels=[MASK_THRESHOLD], colors="red",
+                         linewidths=.6)
         axis.set_xlim(-.5, width - .5)
         axis.set_ylim(height - .5, -.5)
         axis.set_axis_off()
@@ -195,16 +198,16 @@ def _compose(mode, plane, slices, sessions, runs, limits, labels):
     return canvas, metadata
 
 
-def write_montages(refs, masks, output, upsample=True):
+def write_montages(refs, ribbon_mask, output, upsample=True):
     """Write three PNGs next to output using each corresponding GIF window.
 
-    Cropping uses a shared pial bounding box with one voxel of padding per
-    slice. Brain-external tissue is intentionally excluded. Only 2D slices
+    Cropping uses the ribbon's shared bounding box with one voxel of padding
+    per slice. Brain-external tissue is intentionally excluded. Only 2D slices
     are retained between volumes, keeping memory independent of volume count.
     """
     sessions, runs, cells = montage_grid(refs)
-    target, planes = _planes(masks)
-    slices, limits = _collect_slices(cells, target, planes, upsample, masks)
+    target, planes = _planes(ribbon_mask)
+    slices, limits = _collect_slices(cells, target, planes, upsample, ribbon_mask)
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
     paths = []

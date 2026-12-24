@@ -85,7 +85,7 @@ def test_identical_images_select_brain_slices_instead_of_empty_edge(renderer):
 
 
 def test_permuted_anisotropic_grid_keeps_images_masks_and_spacing_aligned(renderer):
-    from fmriprepviz.ribbon import SurfaceMasks
+    from fmriprepviz.ribbon import BrainMasks
     grid = np.indices((5, 6, 7))
     data = (grid[0] * 100 + grid[1] * 10 + grid[2]).astype(float)
     affine = np.array([[0., -3, 0, 15], [2, 0, 0, -4], [0, 0, 4, -12], [0, 0, 0, 1]])
@@ -93,7 +93,7 @@ def test_permuted_anisotropic_grid_keeps_images_masks_and_spacing_aligned(render
     image = nib.Nifti1Image(data, affine)
     mask_image = nib.Nifti1Image(mask, affine)
     prepared = renderer.PairImages(image, image, image, {"x": [6.], "y": [0.], "z": [0.]}, mask_image)
-    slices = renderer._slice_arrays(prepared, SurfaceMasks(mask_image, mask_image))
+    slices = renderer._slice_arrays(prepared, BrainMasks(mask_image, mask_image))
     canonical = data.transpose(1, 0, 2)[::-1]
     canonical_mask = mask.transpose(1, 0, 2)[::-1] > 0
     for axis, (index, spacing) in enumerate([(2, (2., 4.)), (2, (3., 4.)), (3, (3., 2.))]):
@@ -102,23 +102,23 @@ def test_permuted_anisotropic_grid_keeps_images_masks_and_spacing_aligned(render
         expected = np.rot90(canonical[tuple(selector)])
         for field in ("a", "b", "difference"):
             np.testing.assert_allclose(slices[axis][field], expected)
-        np.testing.assert_array_equal(slices[axis]["pial"], np.rot90(canonical_mask[tuple(selector)]))
-        np.testing.assert_array_equal(slices[axis]["white"], slices[axis]["pial"])
+        np.testing.assert_array_equal(slices[axis]["context"], np.rot90(canonical_mask[tuple(selector)]))
+        np.testing.assert_array_equal(slices[axis]["ribbon"], slices[axis]["context"])
         assert slices[axis]["spacing"] == spacing
 
 
 def test_cortical_difference_excludes_interior_and_uses_cortical_standardization(
     renderer, comparison_inputs
 ):
-    from fmriprepviz.ribbon import SurfaceMasks
+    from fmriprepviz.ribbon import BrainMasks
     a = np.arange(64, dtype=float) + 1
     b = a.copy()
     b[:32] = 1000 - a[:32]
     b[48:52] = 0
     refs, masks = comparison_inputs([a, b])
-    white = np.zeros((4, 4, 4), dtype=np.uint8)
-    white[:2] = 1
-    masks = SurfaceMasks(nib.Nifti1Image(white, np.eye(4)), masks.pial)
+    ribbon = np.ones((4, 4, 4), dtype=np.uint8)
+    ribbon[:2] = 0
+    masks = BrainMasks(nib.Nifti1Image(ribbon, np.eye(4)), masks.filled)
     result = compare_images(refs, masks)
     prepared = renderer.prepare_pair(refs, masks, result, result.pairs[0])
     expected = ((b[32:] - b[32:].mean()) / b[32:].std()
@@ -130,7 +130,8 @@ def test_cortical_difference_excludes_interior_and_uses_cortical_standardization
     assert prepared.cuts["x"][0] >= 2
     sections = renderer._slice_arrays(prepared, masks)
     for section in sections:
-        assert not np.any(section["comparison"] & section["white"])
+        assert not np.any(section["comparison"] & ~section["ribbon"])
+        assert section["context"].all()
 
 
 def test_rendered_difference_window_can_match_full_volume_viewer(renderer, comparison_inputs):
@@ -142,12 +143,12 @@ def test_rendered_difference_window_can_match_full_volume_viewer(renderer, compa
 
 
 def test_oblique_static_difference_matches_displayed_b_minus_a(renderer, comparison_inputs):
-    from fmriprepviz.ribbon import SurfaceMasks
+    from fmriprepviz.ribbon import BrainMasks
     refs, _ = comparison_inputs([np.arange(64), np.arange(64)])
     affine = np.eye(4); affine[0, 1] = .4
-    white = np.zeros((4,4,4), dtype=np.uint8); white[:2] = 1
-    pial = np.ones((4,4,4), dtype=np.uint8)
-    masks = SurfaceMasks(nib.Nifti1Image(white, affine), nib.Nifti1Image(pial, affine))
+    ribbon = np.ones((4,4,4), dtype=np.uint8); ribbon[:2] = 0
+    filled = np.ones((4,4,4), dtype=np.uint8)
+    masks = BrainMasks(nib.Nifti1Image(ribbon, affine), nib.Nifti1Image(filled, affine))
     for i, ref in enumerate(refs):
         data = np.arange(64, dtype=float).reshape(4,4,4)
         if i: data[:2] += 100

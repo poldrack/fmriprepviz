@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from fmriprepviz.comparison import compare_images
-from fmriprepviz.ribbon import SurfaceMasks
+from fmriprepviz.ribbon import BrainMasks
 
 
 def unpack(payload, shape, dtype):
@@ -45,7 +45,7 @@ def test_cropped_permuted_grid_preserves_world_coordinates(tmp_path):
     mask = np.zeros(shape,dtype=np.uint8)
     mask[2:6,2:7,3:8] = 1
     image = nib.Nifti1Image(mask,affine)
-    masks = SurfaceMasks(nib.Nifti1Image(np.zeros(shape,dtype=np.uint8),affine),image)
+    masks = BrainMasks(ribbon=image, filled=image)
     refs=[]
     for i in range(2):
         path=tmp_path/f"run-{i}.nii.gz"
@@ -54,7 +54,7 @@ def test_cropped_permuted_grid_preserves_world_coordinates(tmp_path):
     result=compare_images(refs,masks)
     bundle=build_volume_bundle(refs,masks,result,1)
     volume=unpack(bundle["volumes"]["0"],bundle["grid"]["shape"],"<f4")
-    inside=unpack(bundle["masks"]["pial"],volume.shape,"u1") > 0
+    inside=unpack(bundle["masks"]["context"],volume.shape,"u1") > 0
     coords=np.argwhere(inside)
     world=nib.affines.apply_affine(np.array(bundle["grid"]["affine"]),coords)
     source=nib.affines.apply_affine(np.linalg.inv(affine),world).round().astype(int)

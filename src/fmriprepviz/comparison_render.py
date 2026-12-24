@@ -11,9 +11,10 @@ import nibabel as nib
 import numpy as np
 from nilearn.image import reorder_img
 
-from fmriprepviz.comparison import comparison_mask, input_label
+from fmriprepviz.comparison import comparison_mask, context_mask, input_label
 from fmriprepviz.montage import _resample
 from fmriprepviz.render import _prepare
+from fmriprepviz.ribbon import MASK_THRESHOLD
 
 MODES = ("x", "y", "z")
 NAMES = ("Sagittal", "Coronal", "Axial")
@@ -48,30 +49,43 @@ def select_difference_cuts(difference, mask):
 
 def prepare_pair(refs, masks, result, pair, upsample=True):
     inside = comparison_mask(masks, result.mask_mode)
-    pial = np.asarray(masks.pial.dataobj) > 0
-    mask = nib.Nifti1Image(inside.astype(np.uint8), masks.pial.affine)
+    context = context_mask(masks)
+    affine = masks.ribbon.affine
+    mask = nib.Nifti1Image(inside.astype(np.uint8), affine)
     images = []
     for index in (pair.left, pair.right):
-        display = _prepare(nib.load(refs[index].path), masks.pial, upsample)
+        display = _prepare(nib.load(refs[index].path), masks.ribbon, upsample)
         values = (np.asarray(display.dataobj, dtype=float) - result.means[index]) / result.scales[index]
-        images.append(nib.Nifti1Image(np.where(pial, values, 0.), masks.pial.affine))
+        images.append(nib.Nifti1Image(np.where(context, values, 0.), affine))
     # Match the interactive viewer: interpolate A/B onto the RAS display grid
     # before applying the nearest-neighbour comparison mask.
-    target = reorder_img(masks.pial, resample="nearest", copy_header=True)
+    target = display_grid(masks)
     display_mask = np.asarray(_resample(mask, target, "nearest").dataobj) > 0
     a, b = [np.asarray(_resample(img, target, "linear").dataobj) for img in images]
     difference = nib.Nifti1Image(np.where(display_mask, b - a, 0.), target.affine)
     return PairImages(*images, difference, select_difference_cuts(difference, mask), mask)
 
 
+def display_grid(masks):
+    """The RAS-ordered grid every static panel and the viewer are drawn on."""
+    return reorder_img(masks.ribbon, resample="nearest", copy_header=True)
+
+
+def display_masks(masks, target, comparison):
+    """Boolean ribbon, A/B context and scored-voxel masks on the display grid."""
+    affine = masks.ribbon.affine
+    context = nib.Nifti1Image(context_mask(masks).astype(np.uint8), affine)
+    images = dict(context=context, ribbon=masks.ribbon, comparison=comparison)
+    return {name: np.asarray(_resample(img, target, "nearest").dataobj) >= MASK_THRESHOLD
+            for name, img in images.items()}
+
+
 def _slice_arrays(prepared, masks):
-    target = reorder_img(masks.pial, resample="nearest", copy_header=True)
+    target = display_grid(masks)
     volumes = {name: np.asarray(_resample(img, target, "linear").dataobj)
                for name, img in [("a", prepared.a), ("b", prepared.b),
                                  ("difference", prepared.difference)]}
-    volumes["pial"] = np.asarray(target.dataobj) > 0
-    volumes["comparison"] = np.asarray(_resample(prepared.mask, target, "nearest").dataobj) > 0
-    volumes["white"] = np.asarray(_resample(masks.white, target, "nearest").dataobj) > 0
+    volumes.update(display_masks(masks, target, prepared.mask))
     slices = []
     for axis, mode in enumerate(MODES):
         index = round((prepared.cuts[mode][0] - target.affine[axis, 3]) / target.affine[axis, axis])
@@ -84,7 +98,7 @@ def _slice_arrays(prepared, masks):
 
 
 def _draw_slice(axis, section, field, limit):
-    mask = section["comparison"] if field == "difference" else section["pial"]
+    mask = section["comparison"] if field == "difference" else section["context"]
     data = np.ma.masked_where(~mask, section[field])
     height, width = data.shape
     sx, sy = section["spacing"]
@@ -94,11 +108,12 @@ def _draw_slice(axis, section, field, limit):
                          cmap="RdBu_r" if difference else "gray",
                          vmin=-limit if difference else -2.,
                          vmax=limit if difference else 2., interpolation="nearest")
-    for name in ("white", "pial"):
-        mask = section[name]
-        if mask.any() and not mask.all():
-            axis.contour(mask, levels=[.5], colors="red" if not difference else "#888888",
-                         linewidths=.45, origin="upper", extent=extent)
+    # One level set of the gray-matter sheet draws both the white and the pial.
+    ribbon = section["ribbon"]
+    if ribbon.any() and not ribbon.all():
+        axis.contour(ribbon, levels=[MASK_THRESHOLD],
+                     colors="red" if not difference else "#888888",
+                     linewidths=.45, origin="upper", extent=extent)
     axis.set_facecolor("black")
     axis.set_xticks([])
     axis.set_yticks([])

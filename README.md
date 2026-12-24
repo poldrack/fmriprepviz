@@ -1,17 +1,20 @@
 # fmriprepviz
 
 Build a flipbook movie from an fMRIPrep subject's `space-T1w` BOLD reference
-images, with the FreeSurfer white and pial surfaces overlaid in red, to assess
-BOLD-to-anatomical registration across sessions.
+images, with the cortical ribbon overlaid in red, to assess BOLD-to-anatomical
+registration across sessions.
 
-Every frame shows the same anatomical cuts and the same surface contours, so
+Every frame shows the same anatomical cuts and the same red contours, so
 anything that appears to move as the movie plays is misregistration.
 
 ## Requirements
 
 - fMRIPrep run with `T1w` among its `--output-spaces`
-- A FreeSurfer subject directory containing `mri/ribbon.mgz`
 - `ffmpeg` on `PATH`, only if you want MP4 output
+
+Optionally, a FreeSurfer subject directory can be provided to supplement or
+override the cortical ribbon source; see "Where the contours come from" below.
+Pair comparison (`--compare-pairs`) is the one feature that requires it.
 
 ## Run with uvx
 
@@ -56,8 +59,9 @@ The positional argument is the **fMRIPrep output directory** — the one that
 directly contains `sub-<label>/`, alongside `dataset_description.json`. It is
 not a parent directory holding `fmriprep/` and `freesurfer/` side by side.
 
-The tool needs two things: that directory, and the FreeSurfer subject
-directory for the same subject. How you pass the second depends on your layout.
+The tool works with fMRIPrep's own cortical ribbon if available. Optionally, a
+FreeSurfer subject directory can be supplied to provide the ribbon source. How
+you pass it depends on your layout.
 
 **Layout A — FreeSurfer inside the fMRIPrep output.** This is what fMRIPrep
 writes by default, and `--fs-dir` is not needed:
@@ -97,9 +101,8 @@ uv run fmriprepviz derivatives/out/fmriprep \
   -o qc.gif
 ```
 
-Without `--fs-dir`, the tool looks in `<fmriprep>/sourcedata/freesurfer/sub-<label>`
-first, then `$SUBJECTS_DIR/sub-<label>`. If neither exists it lists every path
-it tried, so you can see what it expected.
+The tool searches for the cortical ribbon in the order described in "Where the
+contours come from" below. If all sources fail it reports what was tried.
 
 ## Use
 
@@ -118,7 +121,9 @@ Useful options:
 | `--task rest` | restrict to this task |
 | `--run 1` | restrict to this run |
 | `--order task` | group by task, acquisition and run, then step through sessions for each matching run (default: `session`, which groups by session, task, acquisition and run) |
-| `--fs-dir PATH` | FreeSurfer **subject** directory (the one containing `mri/ribbon.mgz`), when it is not at `<fmriprep>/sourcedata/freesurfer/sub-<label>` |
+| `--ribbon PATH` | cortical ribbon mask (binary or float) already in the T1w space |
+| `--fs-dir PATH` | FreeSurfer **subject** directory (the one containing `mri/ribbon.mgz`). Specifies an explicit path; alone selects the FreeSurfer path. |
+| `--fs-to-t1w-xfm PATH` | `from-fsnative_to-T1w` transform to move FreeSurfer's ribbon into the T1w space. Alone selects the FreeSurfer path with auto-discovered FreeSurfer directory; with `--fs-dir`, uses that directory. |
 | `--n-cuts 7` | cuts per orientation (default 1). One cut per orientation gives three large slices through the centre of the brain, side by side. Higher values give more coverage in smaller panels, stacked one row per orientation. |
 | `--display-mode z` | orientations to show, letters from `x`, `y`, `z` |
 | `--cut-coords -20 0 20` | explicit cuts in mm; needs a single `--display-mode` |
@@ -129,6 +134,31 @@ Useful options:
 | `--no-upsample` | nearest-neighbour (blocky) resampling instead of linear; the display grid stays pinned either way |
 
 `-o qc.mp4` produces MP4 instead of GIF.
+
+## Where the contours come from
+
+The red contours trace the cortical ribbon. The ribbon is resolved in this
+order:
+
+1. `--ribbon PATH`, if given — any binary or float mask already in the T1w
+   space
+2. `--fs-dir` or `--fs-to-t1w-xfm`, if either is given — FreeSurfer's
+   `mri/ribbon.mgz`, moved into the T1w space
+3. fMRIPrep's own `*_desc-ribbon_mask.nii.gz`, which is already in the T1w
+   space
+4. FreeSurfer's `mri/ribbon.mgz`, moved into the T1w space using the
+   `*_from-fsnative_to-T1w_mode-image_xfm.txt` transform fMRIPrep writes
+
+Step 4 matters when `recon-all` ran outside fMRIPrep, as with
+`--fs-subjects-dir`. FreeSurfer's conformed space is then a different physical
+space from fMRIPrep's T1w reference — on one real dataset, a 6° rotation and an
+18.6 mm translation apart. Without the transform the contours land on the wrong
+tissue and nothing reports an error, which for a registration QC tool is worse
+than crashing.
+
+A single contour is drawn, not two: the ribbon is cortical gray matter, so the
+inner edge of its 0.5 level set is the white surface and the outer edge is the
+pial.
 
 ## Session-by-run montages
 
@@ -148,13 +178,14 @@ numbers. Multiple acquisitions or echoes within a cell are rejected.
 
 Montages always show one central anatomical slice per orientation, independent
 of the movie's `--n-cuts`, `--display-mode`, and `--cut-coords`. Red contours
-show the white and pial boundaries. All cells share the anatomical grid,
-physical scale, and a tight crop around the pial mask with one voxel of
+trace the same T1w-space cortical ribbon as the movie, so its inner edge is the
+white surface and its outer edge the pial. All cells share the anatomical grid,
+physical scale, and a tight crop around the ribbon with one voxel of
 padding. Tissue outside that crop is omitted. Coronal and axial views show
 left on the left; sagittal views show posterior on the left.
 
 Each montage cell uses **the same intensity scaling as its corresponding GIF
-frame**: the 2nd and 98th percentiles inside the full 3D pial mask after
+frame**: the 2nd and 98th percentiles inside the 3D cortical ribbon mask after
 resampling onto the anatomical grid. All three orientations for a given run
 share that run's window. This enhances local contrast; absolute brightness
 between runs is not preserved. The per-cell limits are stored in PNG metadata,
@@ -180,14 +211,22 @@ pair, full identifiers, source paths, correlations, and distances. Existing
 filters select which inputs are compared. `--no-html` only suppresses the movie
 viewer; an explicitly requested comparison report is still written.
 
-By default, comparisons use only the **cortical ribbon**: labels `3` and `42`
-in FreeSurfer's `ribbon.mgz`, between the white and pial surfaces. To use the
-previous filled pial mask (labels `2`, `3`, `41`, `42`, including interior
-tissue and CSF), add `--comparison-mask full`:
+By default, comparisons use only the **cortical ribbon**: the same T1w-space
+mask the contours are drawn from, between the white and pial surfaces. To use
+the filled pial mask instead (labels `2`, `3`, `41`, `42` of FreeSurfer's
+`ribbon.mgz`, including interior tissue and CSF), add `--comparison-mask full`:
 
 ```bash
 uv run fmriprepviz /path/to/fmriprep --subject 07 --compare-pairs 5 --comparison-mask full -o qc.gif
 ```
+
+The filled mask exists only in FreeSurfer's `ribbon.mgz`. It is moved into the
+T1w space with the same `from-fsnative_to-T1w` transform as the ribbon and
+resampled onto the ribbon's grid, so it stays aligned when `recon-all` ran
+outside fMRIPrep. Both modes need it — `full` to score, `cortex` to give the
+A/B panels their anatomical context — so `--compare-pairs` requires a
+FreeSurfer subject directory (found automatically, or named with `--fs-dir`)
+even when the ribbon itself comes from fMRIPrep. The movie and montages do not.
 
 The HTML report and TSV record the mask mode and voxel count. This setting
 controls scoring, intensity standardization, informative slice selection,
@@ -223,7 +262,8 @@ are left in place.
 
 Every run saves a `*_desc-registrationQC_metrics.json`, or
 `*_desc-cortexQC_metrics.json` when comparing (use `fullQC` for the full mask).
-This records requested and effective parameters, source hashes and geometry,
+This records requested and effective parameters, the files each mask was built
+from, source hashes and geometry,
 software versions, frame windows and cuts, montage layouts, and output paths.
 Comparison records include the complete distance matrix, pair rankings, image
 rankings, normalization parameters, and viewer geometry without image payloads.
@@ -245,9 +285,9 @@ active pair.
 
 ## Scope
 
-Only `space-T1w` boldrefs are supported. FreeSurfer surfaces exist solely in
+Only `space-T1w` boldrefs are supported. The cortical ribbon exists solely in
 the subject's native anatomical space, so template spaces such as
-`MNI152NLin2009cAsym` would require warping the surfaces, which this tool does
+`MNI152NLin2009cAsym` would require warping the ribbon, which this tool does
 not do.
 
 ## Development

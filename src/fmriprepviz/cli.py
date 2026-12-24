@@ -26,9 +26,10 @@ from fmriprepviz.montage import montage_grid, write_montages
 from fmriprepviz.movie import DEFAULT_FPS, FFmpegNotFoundError, write_movie
 from fmriprepviz.render import NO_OVERLAP_MESSAGE, NoMaskOverlapError, render_frame
 from fmriprepviz.ribbon import (
-    FreeSurferNotFoundError,
-    load_surface_masks,
-    resolve_fs_dir,
+    BrainMasks,
+    freesurfer_sources,
+    load_filled_mask,
+    load_ribbon_mask,
 )
 from fmriprepviz.viewer import write_html
 from fmriprepviz.outputs import output_paths
@@ -82,6 +83,20 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--fs-dir", type=Path,
         help="FreeSurfer subject directory containing mri/ribbon.mgz",
+    )
+    parser.add_argument(
+        "--ribbon", type=Path,
+        help=(
+            "explicit cortical ribbon mask, already in the T1w space; "
+            "overrides all automatic discovery"
+        ),
+    )
+    parser.add_argument(
+        "--fs-to-t1w-xfm", type=Path,
+        help=(
+            "fsnative-to-T1w transform (ITK .txt) to place FreeSurfer's "
+            "ribbon.mgz in the T1w space; implies the FreeSurfer path"
+        ),
     )
     parser.add_argument(
         "--montages", action="store_true",
@@ -152,40 +167,78 @@ def _run(args, argv=None) -> int:
     paths = output_paths(refs, output=args.output, output_dir=args.output_dir,
                          movie_format=args.movie_format, mask_mode=args.comparison_mask,
                          compare=args.compare_pairs is not None)
-    fs_dir = resolve_fs_dir(args.derivatives, args.subject, args.fs_dir)
-    masks = load_surface_masks(fs_dir)
-    comparison = _compare_inputs(args, refs, masks)
-    cuts = _resolve_cuts(args, masks)
-    frames, frame_records = _render_frames(refs, masks, cuts, upsample=not args.no_upsample)
+    mask = load_ribbon_mask(
+        args.derivatives,
+        args.subject,
+        ribbon=args.ribbon,
+        fs_dir=args.fs_dir,
+        xfm=args.fs_to_t1w_xfm,
+    )
+    brain_masks = _load_brain_masks(args, mask)
+    comparison = _compare_inputs(args, refs, brain_masks)
+    cuts = _resolve_cuts(args, mask)
+    frames, frame_records = _render_frames(refs, mask, cuts, upsample=not args.no_upsample)
     paths.movie.parent.mkdir(parents=True, exist_ok=True)
     write_movie(frames, paths.movie, fps=args.fps)
     outputs = {"movie": paths.movie}
     analysis = dict(frames=frame_records, montages={}, comparison=None)
-    _write_companions(args, refs, masks, frames, comparison, paths, outputs, analysis)
+    _write_companions(args, refs, mask, brain_masks, frames, comparison, paths, outputs, analysis)
     analysis["elapsed_seconds_before_provenance"] = time.perf_counter() - started
+    sources = _mask_sources(args, mask, brain_masks)
     parameters = dict(requested=vars(args), effective=dict(
         output_dir=paths.movie.parent.resolve(), movie_format=paths.movie.suffix[1:],
         interpolation="nearest" if args.no_upsample else "linear",
-        fs_dir=fs_dir.resolve(), cuts=cuts, movie_window_percentiles=[2, 98],
-        movie_window_mask="full pial", comparison_mask=args.comparison_mask,
+        masks=sources, cuts=cuts, movie_window_percentiles=[2, 98],
+        movie_window_mask="cortical ribbon", comparison_mask=args.comparison_mask,
         comparison_metric="1 - Pearson r", standardization_ddof=0,
         scoring_block_size=8192, storage_dtype="float32", accumulation_dtype="float64"))
     outputs["metrics"] = paths.metrics
     outputs = {key: str(path.resolve()) for key, path in outputs.items()}
     write_run_record(paths.metrics, refs, parameters, outputs, analysis,
-                     ribbon_path=fs_dir / "mri" / "ribbon.mgz", argv=argv)
+                     ribbon_path=sources["ribbon"]["source"], argv=argv)
     for path in outputs.values():
         print(f"wrote {path}", file=sys.stderr)
     return 0
 
 
-def _write_companions(args, refs, masks, frames, comparison, paths, outputs, analysis):
+def _load_brain_masks(args, mask):
+    """Add the filled brain mask, which only pair comparison needs.
+
+    It exists solely in FreeSurfer's ribbon.mgz, so the movie and montages --
+    which need the ribbon alone -- keep working without a FreeSurfer directory.
+    """
+    if args.compare_pairs is None:
+        return None
+    filled = load_filled_mask(
+        args.derivatives, args.subject, reference=mask,
+        fs_dir=args.fs_dir, xfm=args.fs_to_t1w_xfm,
+    )
+    return BrainMasks(ribbon=mask, filled=filled)
+
+
+def _mask_sources(args, mask, brain_masks) -> dict:
+    """The files each mask was built from, for the run record."""
+    freesurfer = None
+    if brain_masks is not None or mask.get_filename() is None:
+        ribbon_path, xfm_path = freesurfer_sources(
+            args.derivatives, args.subject, args.fs_dir, args.fs_to_t1w_xfm
+        )
+        freesurfer = dict(source=str(ribbon_path.resolve()),
+                          fs_to_t1w_xfm=str(xfm_path.resolve()))
+    # A ribbon read straight from a file is already in the T1w space; one
+    # built in memory can only have come through the FreeSurfer path.
+    ribbon = freesurfer if mask.get_filename() is None else dict(
+        source=str(Path(mask.get_filename()).resolve()), fs_to_t1w_xfm=None)
+    return dict(ribbon=ribbon, filled=freesurfer if brain_masks is not None else None)
+
+
+def _write_companions(args, refs, mask, brain_masks, frames, comparison, paths, outputs, analysis):
     if not args.no_html:
         write_html(frames, [ref.label for ref in refs], paths.movie_html,
                    fps=args.fps, title=f"fmriprepviz sub-{args.subject}")
         outputs["movie_html"] = paths.movie_html
     if args.montages:
-        for path in write_montages(refs, masks, paths.movie, upsample=not args.no_upsample):
+        for path in write_montages(refs, mask, paths.movie, upsample=not args.no_upsample):
             with Image.open(path) as image:
                 metadata = json.loads(image.info["montage"])
             orientation = metadata["orientation"]
@@ -193,7 +246,7 @@ def _write_companions(args, refs, masks, frames, comparison, paths, outputs, ana
             outputs[f"montage_{orientation}"] = path
     if comparison is not None:
         artifacts = write_comparison_report(
-            refs, masks, comparison, paths.movie, args.compare_pairs,
+            refs, brain_masks, comparison, paths.movie, args.compare_pairs,
             upsample=not args.no_upsample)
         outputs.update(zip(("comparisons", "pairs", "images"), artifacts.paths))
         analysis["comparison"] = artifacts.analysis
@@ -217,11 +270,11 @@ def _validate_fps(fps: int) -> None:
         raise ValueError(f"--fps must be positive, got {fps}.")
 
 
-def _resolve_cuts(args, masks) -> dict[str, list[float]]:
+def _resolve_cuts(args, mask) -> dict[str, list[float]]:
     display_modes = tuple(args.display_mode)
     if args.cut_coords is None:
         return select_cuts(
-            masks.pial, n_cuts=args.n_cuts, display_modes=display_modes
+            mask, n_cuts=args.n_cuts, display_modes=display_modes
         )
     if len(display_modes) != 1:
         raise ValueError(
@@ -231,7 +284,7 @@ def _resolve_cuts(args, masks) -> dict[str, list[float]]:
     return {display_modes[0]: list(args.cut_coords)}
 
 
-def _render_frames(refs, masks, cuts, upsample: bool) -> tuple[list[bytes], list[dict]]:
+def _render_frames(refs, mask, cuts, upsample: bool) -> tuple[list[bytes], list[dict]]:
     frames, records = [], []
     for index, ref in enumerate(refs, start=1):
         label = f"{index}/{len(refs)}  {ref.label}"
@@ -240,7 +293,8 @@ def _render_frames(refs, masks, cuts, upsample: bool) -> tuple[list[bytes], list
         records.append(metadata)
         frames.append(
             render_frame(
-                nib.load(ref.path), masks, cuts, label, upsample=upsample, metadata=metadata
+                nib.load(ref.path), mask, cuts, label, upsample=upsample,
+                metadata=metadata,
             )
         )
     return frames, records
